@@ -236,7 +236,7 @@ To issue a **private message**, simply call `/msg <targetnick> message contents`
 
 | Client | Type | Notes |
 |---|---|---|
-| Hotline | `/version` | `\version` works too; `!version` is sent as ordinary chat. |
+| Hotline | `/version` | `\version` works too; `!version` is sent as ordinary chat. Some Hotline clients handle certain commands themselves (e.g. `/help`): type `\help` instead (or `//help` in clients that support it). |
 | IRC | `!version` | Works in any IRC client. |
 | IRC | `//version` | Only in clients that send `//` as a chat line starting with `/` (e.g. HexChat, WeeChat). Other clients give `//` a meaning of their own (in mIRC it evaluates the line as a command). |
 
