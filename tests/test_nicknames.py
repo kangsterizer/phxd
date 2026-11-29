@@ -396,6 +396,38 @@ class TestIRC:
         client = irc(server, "catkiller", "catkiller", "pw")
         assert client.user.nick == "catkiller"
 
+    def test_others_see_a_renamed_irc_user_join_and_leave_under_one_name(self, server):
+        # Renamed to "Guest Account" at login: other IRC clients must see the
+        # PART under the name they saw JOIN, or they list a ghost forever.
+        watcher = irc(server, "watcher")
+        watcher.take()
+        client = server.irc_client()
+        client.register("CatKiller")
+        client.send("PRIVMSG loginserv guest")
+        joined = [l.split("!", 1)[0][1:] for l in watcher.take() if " JOIN " in l]
+        client.conn.connectionLost(None)
+        parted = [l.split("!", 1)[0][1:] for l in watcher.take() if " PART " in l]
+        assert joined and joined == parted
+
+    def test_a_hotline_name_with_spaces_joins_and_leaves_under_one_name(self, server):
+        watcher = irc(server, "watcher")
+        watcher.take()
+        client = hotline(server, nick="HL Test")
+        joined = [l.split("!", 1)[0][1:] for l in watcher.take() if " JOIN " in l]
+        client.conn.connectionLost(None)
+        parted = [l.split("!", 1)[0][1:] for l in watcher.take() if " PART " in l]
+        assert joined and joined == parted
+
+    def test_your_own_entry_in_the_names_list_is_your_nickname(self, server):
+        # Listed as "<uid>_<nick>", a client shows itself twice, the copy
+        # never updated or removed.
+        client = server.irc_client()
+        client.register("blah")
+        client.send("PRIVMSG loginserv guest")
+        names = next(l for l in client.take() if " 353 " in l).split(" :", 1)[1].split()
+        assert "blah" in names
+        assert f"{client.uid}_blah" not in names
+
     def test_hotline_and_irc_share_the_same_nicknames(self, server):
         irc(server, "eve")
         assert hotline(server, nick="Eve").user.nick == "Eve 2"

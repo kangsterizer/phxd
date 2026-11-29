@@ -226,7 +226,6 @@ class UserHandler( HLPacketHandler ):
     
         if user.isIRC:
             ( c , u ) = server.clients[user.uid]
-            user.nick = user.nick.replace( " " , "_" )
             if user.nick != registeredNick:
                 # Renamed at login (taken, or another account's name).
                 c.send( ( ":%s!~%s@localhost NICK :%s\r\n" % ( ircText( registeredNick ) , ircText( registeredNick ) , ircText( user.nick ) ) ).encode( 'mac-roman' ) )
@@ -239,7 +238,9 @@ class UserHandler( HLPacketHandler ):
             for myuser in userlist:
                 if myuser.uid != user.uid:
                     nicks += " "+ircCheckUserNick( myuser )
-            data = ":"+IRC_SERVER_NAME+" 353 "+user.nick+" = #public :"+ircCheckUserNick( user )+nicks+"\r\n"
+            # The client itself under the nickname it knows (not <uid>_<nick>,
+            # which it would list as someone else, forever).
+            data = ":"+IRC_SERVER_NAME+" 353 "+user.nick+" = #public :"+ircText( user.nick )+nicks+"\r\n"
             data += ":"+IRC_SERVER_NAME+" 366 "+user.nick+" #public :End of /NAMES list.\r\n"
             data += "%s NOTICE %s :You are now identified for %s.\r\n" % ( NICKSERV_PREFIX , user.nick , login )
             data += "NOTICE * :*** You have been forced to join #public\r\n"
@@ -290,6 +291,11 @@ class UserHandler( HLPacketHandler ):
                                                                 ircText( wanted ).replace( " " , "_" ) , problem ) )
                         return
                     raise HLException( problem )
+        if user.isIRC:
+            # IRC nicknames have no spaces. Done before anyone is told the
+            # nickname: IRC clients know users by it, and one that changed
+            # after the JOIN would never be matched by the PART.
+            wanted = wanted.replace( " " , "_" )
         user.nick = wanted
         user.icon = packet.getNumber( DATA_ICON , user.icon ) & 0xFFFF
         color = packet.getNumber( DATA_COLOR , user.color )
