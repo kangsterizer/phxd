@@ -116,6 +116,25 @@ class TestServerScripts:
         client.send("PRIVMSG #public :/about")
         assert ":PHXD PRIVMSG #public :phxd: python hxd line two" in client.take()
 
+    def test_test_script_is_for_accounts_only_and_hides_file_root(self, irc_server):
+        # The real support/exec/test script.
+        def run(login, password):
+            client = irc_server.irc_client()
+            client.register("eve")
+            client.send(f"PRIVMSG loginserv {login} {password}".rstrip())
+            client.take()
+            assert client.user.isLoggedIn()
+            client.send("PRIVMSG #public :/test")
+            return "\n".join(client.take())
+
+        guest = run("guest", "")
+        assert "not available to guests" in guest
+        assert "login:" not in guest
+        assert "/test" not in guest.replace("/test is not", "")  # not echoed as chat
+        member = run("tester", "s3cret")
+        assert "login: tester" in member
+        assert "fileroot" not in member
+
     def test_user_chat_reaches_irc_without_nick_prefix(self, irc_server):
         watcher = irc_server.irc_client()
         watcher.register("watcher")

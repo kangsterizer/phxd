@@ -4,6 +4,13 @@ _HELP="this script shows your environment variables."
 	echo -en "\r$_HELP\r"
 	exit
 }
+# Not for the shared guest account. Refuse with a message and exit 0: if
+# the script failed, phxd would send "/test" on to the chat instead.
+login=$(printf '%s' "$_LOGIN" | tr '[:upper:]' '[:lower:]')
+if [ "$login" == "guest" ]; then
+	echo -en "\r> /test is not available to guests.\r"
+	exit 0
+fi
 echo -en "\r"
 echo -en "login: $_LOGIN\r"
 echo -en "uid: $_UID\r"
@@ -13,5 +20,4 @@ echo -en "color: $_COLOR\r"
 echo -en "nick: $_NICK\r"
 echo -en "name: $_NAME\r"
 echo -en "privs: $_PRIVS\r"
-echo -en "fileroot: $_FROOT\r"
 echo -en "proto: $_PROTO\r"
