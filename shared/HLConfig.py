@@ -64,9 +64,13 @@ def _trackerList( value ):
             host , port = entry["host"] , entry.get( "port" , DEFAULT_TRACKER_PORT )
         else:
             raise ConfigError( "invalid tracker_list entry: %r" % ( entry , ) )
+        if isinstance( port , bool ):
+            raise ConfigError( "invalid tracker port in %r" % ( entry , ) )
         try:
             port = int( port )
         except ( TypeError , ValueError ):
+            raise ConfigError( "invalid tracker port in %r" % ( entry , ) )
+        if not 1 <= port <= 65535:
             raise ConfigError( "invalid tracker port in %r" % ( entry , ) )
         if not host:
             raise ConfigError( "invalid tracker_list entry: %r" % ( entry , ) )
@@ -101,21 +105,27 @@ def _checkType( key , value , default ):
     return value
 
 
-def applyOverrides( config , path ):
+def applyOverrides( config , path , required = False ):
     """ Applies the overrides from the YAML file at ``path`` to the
     ``config`` dict (config.py's globals). Returns the names of the
-    settings that were overridden; a missing file overrides nothing. """
+    settings that were overridden; a missing file overrides nothing
+    unless ``required`` is True. """
     if not os.path.exists( path ):
+        if required:
+            raise ConfigError( "config file %s does not exist" % path )
         return []
     try:
         import yaml
     except ImportError:
         raise ConfigError( "%s exists but PyYAML is not installed (pip install PyYAML)" % path )
-    with open( path , "r" , encoding = "utf-8" ) as fp:
-        try:
-            data = yaml.safe_load( fp )
-        except yaml.YAMLError as e:
-            raise ConfigError( "invalid YAML in %s: %s" % ( path , e ) )
+    try:
+        with open( path , "r" , encoding = "utf-8" ) as fp:
+            try:
+                data = yaml.safe_load( fp )
+            except yaml.YAMLError as e:
+                raise ConfigError( "invalid YAML in %s: %s" % ( path , e ) )
+    except OSError as e:
+        raise ConfigError( "cannot read %s: %s" % ( path , e ) )
     if data is None:
         return []
     if not isinstance( data , dict ):
@@ -147,8 +157,9 @@ def applyOverrides( config , path ):
 def loadOverrides( config , configDir ):
     """ Entry point used by config.py: applies overrides, or exits with a
     readable message if the YAML file is invalid. """
-    path = defaultConfigPath( configDir )
+    envPath = os.environ.get( "PHXD_CONFIG" )
+    path = envPath or os.path.join( configDir , "phxd.yaml" )
     try:
-        return applyOverrides( config , path )
+        return applyOverrides( config , path , required = bool( envPath ) )
     except ConfigError as e:
         raise SystemExit( "phxd: configuration error: %s" % e )

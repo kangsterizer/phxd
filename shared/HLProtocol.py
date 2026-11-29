@@ -543,7 +543,7 @@ class HLPacket:
                     if user.uid == u.uid:
                         return data
                     # Public chat shows the plain nick, without the uid prefix.
-                    mynick = ircSafeNick( u.nick )
+                    mynick = ircSafeNick( u.nick ) or ( "user" + str( u.uid ) )
                 except KeyError:
                     mynick = "PHXD"
                 chatid = self.getNumber( DATA_CHATID )

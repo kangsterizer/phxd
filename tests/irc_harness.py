@@ -209,6 +209,7 @@ def irc_server(tmp_path, monkeypatch):
     clock = task.Clock()
     monkeypatch.setattr(reactor, "callLater", clock.callLater)
     monkeypatch.setattr(reactor, "listenTCP", lambda *args, **kwargs: None)
+    monkeypatch.setattr(reactor, "listenSSL", lambda *args, **kwargs: None)
     monkeypatch.setattr(reactor, "listenUDP", lambda *args, **kwargs: None)
     monkeypatch.setattr(task.LoopingCall, "start", lambda self, *args, **kwargs: None)
 

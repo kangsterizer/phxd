@@ -285,6 +285,8 @@ class TestClientsThatIgnoreCloseNotify:
     def test_rejected_login_connection_is_aborted(self, irc_server, tls):
         client = InMemoryTLSClient(irc_server.clock, irc_server.server, tls, 5600, answer_close_notify=False)
         client.send(b"TRTPHOTL" + struct.pack("!2H", 1, 2))
+        assert client.received[:8] == b"TRTP\x00\x00\x00\x00"
+        client.received = client.received[8:]
         client.send(
             hotline_packet(HTLC_HDR_LOGIN, 1, [(DATA_LOGIN, HLEncode("tester")), (DATA_PASSWORD, HLEncode("wrong"))])
         )
@@ -295,3 +297,64 @@ class TestClientsThatIgnoreCloseNotify:
         client.pump()
         assert client.transport.aborted and client.closed
         assert conn_id not in irc_server.server.clients
+
+    def test_trailing_bytes_after_upload_do_not_error(self, secure_hotline, irc_server, tls):
+        client = upload(secure_hotline, irc_server, tls, "tail.bin", b"payload", 2, answer_close_notify=False)
+        client.send(b"trailing")
+        with open(os.path.join("files", "tail.bin"), "rb") as fp:
+            assert fp.read() == b"payload"
+
+    def test_filename_ending_in_hpf_keeps_extension(self, secure_hotline, irc_server, tls):
+        client = upload(secure_hotline, irc_server, tls, "sample.hpf", b"hpf-data", 2, answer_close_notify=False)
+        irc_server.clock.advance(10)
+        client.pump()
+        assert client.closed
+        with open(os.path.join("files", "sample.hpf"), "rb") as fp:
+            assert fp.read() == b"hpf-data"
+        assert not os.path.exists(os.path.join("files", "sample"))
+
+    def test_closing_tls_client_ignores_commands_and_broadcasts(self, irc_server, tls):
+        from shared.HLProtocol import DATA_STRING, HTLC_HDR_CHAT
+
+        client = InMemoryTLSClient(irc_server.clock, irc_server.server, tls, 5600, answer_close_notify=False)
+        client.send(b"TRTPHOTL" + struct.pack("!2H", 1, 2))
+        assert client.received[:8] == b"TRTP\x00\x00\x00\x00"
+        client.received = client.received[8:]
+        client.send(
+            hotline_packet(
+                HTLC_HDR_LOGIN,
+                1,
+                [
+                    (DATA_LOGIN, HLEncode("tester")),
+                    (DATA_PASSWORD, HLEncode("s3cret")),
+                    (DATA_NICK, "secure"),
+                    (DATA_ICON, struct.pack("!H", 128)),
+                ],
+            )
+        )
+        assert reply_to(client, 1)[2] == 0
+
+        watcher = irc_server.hotline_client()
+        watcher.login("guest", "", "watcher")
+        watcher.replies()
+        client.pump()
+
+        # Closing client ignores close_notify, stops receiving broadcasts, and cannot send chat.
+        conn_id = client.protocol.wrappedProtocol.connID
+        irc_server.server.disconnectUser(conn_id)
+        client.pump()
+        assert not client.closed
+        before_len = len(client.received)
+        client.send(hotline_packet(HTLC_HDR_CHAT, 2, [(DATA_STRING, "after close")]))
+        watcher.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "from watcher")])
+        client.pump()
+        assert len(client.received) == before_len
+        assert not any(t == HTLC_HDR_CHAT for t, _, _ in watcher.replies())
+
+        # Rejected login cannot retry in the 10s window before abort.
+        bad = InMemoryTLSClient(irc_server.clock, irc_server.server, tls, 5600, answer_close_notify=False)
+        bad.send(b"TRTPHOTL" + struct.pack("!2H", 1, 2))
+        bad.send(hotline_packet(HTLC_HDR_LOGIN, 1, [(DATA_LOGIN, HLEncode("tester")), (DATA_PASSWORD, HLEncode("wrong"))]))
+        bad.send(hotline_packet(HTLC_HDR_LOGIN, 2, [(DATA_LOGIN, HLEncode("tester")), (DATA_PASSWORD, HLEncode("s3cret"))]))
+        bad_id = bad.protocol.wrappedProtocol.connID
+        assert not irc_server.server.getUser(bad_id).isLoggedIn()

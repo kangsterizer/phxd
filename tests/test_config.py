@@ -132,6 +132,9 @@ class TestApplyOverrides:
             "tracker_list: [42]\n",
             "tracker_list: ['host:notaport']\n",
             "tracker_list: [':5499']\n",
+            "tracker_list: [{host: example.org, port: true}]\n",
+            "tracker_list: ['example.org:0']\n",
+            "tracker_list: ['example.org:70000']\n",
         ],
     )
     def test_invalid_tracker_list(self, yaml_file, text):
@@ -181,6 +184,20 @@ class TestLoadOverrides:
     def test_errors_exit_with_readable_message(self, yaml_file, tmp_path, monkeypatch):
         monkeypatch.setenv("PHXD_CONFIG", yaml_file("bogus: 1\n"))
         with pytest.raises(SystemExit, match="phxd: configuration error: unknown setting"):
+            loadOverrides(defaults(), str(tmp_path))
+
+    def test_missing_explicit_phxd_config_is_an_error(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PHXD_CONFIG", str(tmp_path / "missing.yaml"))
+        with pytest.raises(SystemExit, match="does not exist"):
+            loadOverrides(defaults(), str(tmp_path))
+
+    def test_directory_as_config_file_is_a_clean_error(self, tmp_path, monkeypatch):
+        d = tmp_path / "phxd.yaml"
+        d.mkdir()
+        with pytest.raises(ConfigError, match="cannot read"):
+            applyOverrides(defaults(), str(d))
+        monkeypatch.setenv("PHXD_CONFIG", str(d))
+        with pytest.raises(SystemExit, match="cannot read"):
             loadOverrides(defaults(), str(tmp_path))
 
 

@@ -1,8 +1,8 @@
 from __future__ import absolute_import
 from twisted.internet import reactor
 from twisted.internet.protocol import DatagramProtocol
+from shared.HLProtocol import HOTLINE_TLS_PORT, buildTrackerClientPacket
 from config import *
-from shared.HLProtocol import buildTrackerClientPacket
 from shared.HLTypes import LOG_TYPE_TRACKER
 
 class HLTrackerClient(DatagramProtocol):

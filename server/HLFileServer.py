@@ -19,6 +19,13 @@ class HLTransferConnection( GracefulCloseMixin , Protocol ):
         # Twisted hands raw bytes to ``dataReceived``; keep the buffer
         # bytes so concatenation and unpack on it both work in Py3.
         self.buffer = b""
+        try:
+            from server.HLServer import enableDeadPeerDetection , findSocket
+            sock = findSocket( self.transport )
+            if sock is not None:
+                enableDeadPeerDetection( sock )
+        except OSError:
+            pass
     
     def connectionLost( self , reason ):
         self.connectionClosed()
@@ -29,6 +36,8 @@ class HLTransferConnection( GracefulCloseMixin , Protocol ):
     def dataReceived( self , data ):
         """ Called when the transfer connection receives data. Should only happen
         for uploads, and for the 16-byte magic header for all transfers. """
+        if self._closing:
+            return
         if self.gotMagic:
             if ( self.info != None ) and ( self.info.type == XFER_TYPE_UPLOAD ):
                 self.info.parseData( data )

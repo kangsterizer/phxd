@@ -110,6 +110,7 @@ class UserHandler( HLPacketHandler ):
 
             server.logEvent( LOG_TYPE_LOGIN , "Login failure" , user )
             server.log.info( "Login failed: bad password for %r (got md5=%s, want=%s)" , login , md5( password_for_hash ).hexdigest() , user.account.password )
+            user.account = None
             raise HLException( "Password is incorrect." , True)
         if user.account.fileRoot == "":
             user.account.fileRoot = FILE_ROOT

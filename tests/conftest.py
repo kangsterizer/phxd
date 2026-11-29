@@ -10,9 +10,13 @@ integration tests).
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import random
 import sys
+
+# Isolate tests from any developer-local phxd.yaml in the repo root.
+os.environ.setdefault("PHXD_CONFIG", os.devnull)
 
 # Belt-and-braces: even if pytest.ini's ``pythonpath`` directive is absent
 # (older pytest, weird invocation), make absolute imports work.

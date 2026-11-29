@@ -181,9 +181,17 @@ class TestReloadingTLSContextFactory:
 
     def test_missing_files_after_startup_keep_old_certificate(self, tmp_path):
         cert, key = write_cert(tmp_path, "live", "first")
-        factory = ReloadingTLSContextFactory(cert, key, FakeLog())
+        log = FakeLog()
+        factory = ReloadingTLSContextFactory(cert, key, log)
         os.remove(cert)
-        assert served_common_name(factory.getContext()) == "first"
+        for _ in range(3):
+            assert served_common_name(factory.getContext()) == "first"
+        errors = [args for level, args in log.records if level == "error"]
+        assert len(errors) == 1
+        new_cert, new_key = write_cert(tmp_path, "returned", "second")
+        replace_file(cert, new_cert)
+        replace_file(key, new_key)
+        assert served_common_name(factory.getContext()) == "second"
 
 
 class TestSetupTLS:
@@ -231,6 +239,23 @@ class TestSetupTLS:
             (5600, server, factory),
             (5601, server.fileserver, factory),
         ]
+
+    @pytest.mark.parametrize("port", [-1, 65535])
+    def test_invalid_hotline_port_exits(self, irc_server, tmp_path, listen_calls, port):
+        cert, key = write_cert(tmp_path, "a")
+        with pytest.raises(SystemExit, match="hotline_tls_port"):
+            irc_server.server.setupTLS(port, 0, cert, key)
+
+    @pytest.mark.parametrize("port", [-1, 65536])
+    def test_invalid_irc_port_exits(self, irc_server, tmp_path, listen_calls, port):
+        cert, key = write_cert(tmp_path, "a")
+        with pytest.raises(SystemExit, match="irc_tls_port"):
+            irc_server.server.setupTLS(0, port, cert, key)
+
+    def test_conflicting_irc_and_transfer_port_exits(self, irc_server, tmp_path, listen_calls):
+        cert, key = write_cert(tmp_path, "a")
+        with pytest.raises(SystemExit, match="conflicts with Hotline TLS file transfer port"):
+            irc_server.server.setupTLS(5600, 5601, cert, key)
 
 
 def test_irc_login_over_tls_end_to_end(irc_server, tmp_path):

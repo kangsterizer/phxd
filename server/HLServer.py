@@ -50,7 +50,8 @@ def enableDeadPeerDetection( sock , idle = None , interval = None , count = None
     if idle > 0:
         sock.setsockopt( socket.SOL_SOCKET , socket.SO_KEEPALIVE , 1 )
         applied["SO_KEEPALIVE"] = 1
-        for name , value in ( ( "TCP_KEEPIDLE" , idle ) , ( "TCP_KEEPINTVL" , interval ) , ( "TCP_KEEPCNT" , count ) ):
+        idleOpt = ( "TCP_KEEPIDLE" , idle ) if hasattr( socket , "TCP_KEEPIDLE" ) else ( "TCP_KEEPALIVE" , idle )
+        for name , value in ( idleOpt , ( "TCP_KEEPINTVL" , interval ) , ( "TCP_KEEPCNT" , count ) ):
             option = getattr( socket , name , None )
             if option is not None and value > 0:
                 sock.setsockopt( socket.IPPROTO_TCP , option , int( value ) )
@@ -104,6 +105,8 @@ class HLConnection( GracefulCloseMixin , Protocol ):
 
     def dataReceived( self , data ):
         """ Called when the socket receives data. """
+        if self._closing:
+            return
         try:
             self.factory.log.debug(
                 "dataReceived connID=%d gotMagic=%s isIRC=%s len=%d hex=%s" ,
@@ -125,7 +128,7 @@ class HLConnection( GracefulCloseMixin , Protocol ):
         """ Parses the current buffer until the buffer is empty or until no more packets can be parsed. """
         if self.gotMagic:
             done = False
-            while not done:
+            while not done and not self._closing:
                 if self.isIRC:
                     # Buffer is ``bytes`` from Twisted's ``dataReceived``;
                     # strip CR with a bytes literal.
@@ -143,7 +146,11 @@ class HLConnection( GracefulCloseMixin , Protocol ):
                 else:
                     done = True
         else:
-            if len( self.buffer ) >= 12:
+            if not self.buffer:
+                return
+            if b"TRTP".startswith( self.buffer[:4] ):
+                if len( self.buffer ) < 12:
+                    return
                 ( proto , subProto , vers , subVers ) = unpack( "!LLHH" , self.buffer[0:12] )
                 if proto == HLCharConst( "TRTP" ):
                     self.buffer = self.buffer[12:]
@@ -152,52 +159,57 @@ class HLConnection( GracefulCloseMixin , Protocol ):
                     # If there is still data in the buffer, check for packets.
                     if len( self.buffer ) > 0:
                         self.parseBuffer()
-                else:
-                    # Not hotline, assume IRC. Multiple commands can be chained in IRC.
-                    # Only look at complete lines; CAP and PASS may precede NICK/USER.
-                    text = self.buffer.decode( 'mac-roman' )
-                    cmds = [ c.rstrip( "\r" ) for c in text.split( "\n" )[:-1] ]
-                    names = [ c.split( " " , 1 )[0].upper() for c in cmds ]
-                    if ( "NICK" not in names ) and ( "USER" not in names ):
-                        if not cmds:
-                            # Wait for a complete line.
-                            return
-                        unexpected = [ n for n in names if n not in ( "CAP" , "PASS" ) ]
-                        if unexpected:
-                            self.ircWrite( ":"+IRC_SERVER_NAME+" 421 %s :Unknown command\r\n" % unexpected[0] )
-                            self.closeConnection()
-                            return
-                        # Only capability negotiation / server password so far:
-                        # answer CAP LS and wait for the client to register.
-                        self.ircReplyCapLS( cmds )
-                        return
-                    nick = "Unnamed"
-                    for c in cmds:
-                        parts = c.split( " " , 1 )
-                        if parts[0].upper() == "NICK" and len( parts ) > 1 and parts[1].strip( ": " ):
-                            nick = parts[1].strip( ": " )
-                            break
-                    # Answer CAP LS before the welcome so clients finish negotiation.
-                    self.ircReplyCapLS( cmds )
-                    user = self.factory.getUser( self.connID )
-                    user.nick = nick # Making sure we have the right nick.
-                    self.ircWrite( "NOTICE * :*** Welcome to Hotline\r\n" )
-                    self.ircWrite( "NOTICE AUTH :*** You are NOT logged in\r\n" )
-                    self.ircWrite( "NOTICE AUTH :*** Log in with '/msg NickServ IDENTIFY <login> <password>', a server password of '<login>:<password>', or '/msg loginserv <login> <password>'.\r\n" )
-                    if IRC_GUEST_LOGIN_DELAY > 0:
-                        self.ircWrite( "NOTICE AUTH :*** Otherwise you will be logged in as guest in %d seconds.\r\n" % IRC_GUEST_LOGIN_DELAY )
-                    else:
-                        self.ircWrite( "NOTICE AUTH :*** If you do not have an account, use '/msg loginserv guest' to proceed.\r\n" )
-                    self.ircWrite( ":"+IRC_SERVER_NAME+" 001 %s :Waiting for login input..\r\n" % nick )
-                    self.ircWrite( ":"+IRC_SERVER_NAME+" 375 %s :- MOTDs are for losers.\r\n" % user.nick )
-                    self.ircWrite( ":"+IRC_SERVER_NAME+" 372 %s :- :)\r\n" % user.nick )
-                    self.ircWrite( ":"+IRC_SERVER_NAME+" 376 %s :End of /MOTD command.\r\n" % user.nick )
+                    return
+            # Not hotline, assume IRC. Multiple commands can be chained in IRC.
+            # Only look at complete lines; CAP, PASS and USER may precede NICK.
+            text = self.buffer.decode( 'mac-roman' )
+            lines = text.split( "\n" )
+            cmds = [ c.rstrip( "\r" ) for c in lines[:-1] ]
+            if not cmds:
+                # Wait for a complete line.
+                return
+            names = [ c.split( " " , 1 )[0].upper() for c in cmds ]
+            nickIdx = names.index( "NICK" ) if "NICK" in names else None
+            preNickNames = names if nickIdx is None else names[:nickIdx]
+            unexpected = [ n for n in preNickNames if n not in ( "CAP" , "PASS" , "USER" ) ]
+            if unexpected:
+                self.ircWrite( ":"+IRC_SERVER_NAME+" 421 %s :Unknown command\r\n" % unexpected[0] )
+                self.closeConnection()
+                return
+            if nickIdx is None:
+                # Only capability negotiation / server password / USER so far:
+                # answer CAP LS and wait for NICK to finish registration.
+                self.ircReplyCapLS( cmds )
+                return
+            nick = "Unnamed"
+            parts = cmds[nickIdx].split( " " , 1 )
+            if len( parts ) > 1 and parts[1].strip( ": " ):
+                nick = parts[1].strip( ": " )
+            # Consume the registration NICK line so a preceding PASS login
+            # isn't followed by a redundant USER_CHANGE for that same NICK.
+            remainingLines = lines[:nickIdx] + lines[nickIdx + 1:]
+            self.buffer = "\n".join( remainingLines ).encode( 'mac-roman' )
+            # Answer CAP LS before the welcome so clients finish negotiation.
+            self.ircReplyCapLS( cmds[:nickIdx + 1] )
+            user = self.factory.getUser( self.connID )
+            user.nick = nick # Making sure we have the right nick.
+            self.ircWrite( "NOTICE * :*** Welcome to Hotline\r\n" )
+            self.ircWrite( "NOTICE AUTH :*** You are NOT logged in\r\n" )
+            self.ircWrite( "NOTICE AUTH :*** Log in with '/msg NickServ IDENTIFY <login> <password>', a server password of '<login>:<password>', or '/msg loginserv <login> <password>'.\r\n" )
+            if IRC_GUEST_LOGIN_DELAY > 0:
+                self.ircWrite( "NOTICE AUTH :*** Otherwise you will be logged in as guest in %d seconds.\r\n" % IRC_GUEST_LOGIN_DELAY )
+            else:
+                self.ircWrite( "NOTICE AUTH :*** If you do not have an account, use '/msg loginserv guest' to proceed.\r\n" )
+            self.ircWrite( ":"+IRC_SERVER_NAME+" 001 %s :Waiting for login input..\r\n" % nick )
+            self.ircWrite( ":"+IRC_SERVER_NAME+" 375 %s :- MOTDs are for losers.\r\n" % user.nick )
+            self.ircWrite( ":"+IRC_SERVER_NAME+" 372 %s :- :)\r\n" % user.nick )
+            self.ircWrite( ":"+IRC_SERVER_NAME+" 376 %s :End of /MOTD command.\r\n" % user.nick )
 
-                    self.isIRC = True
-                    self.gotMagic = True
-                    if IRC_GUEST_LOGIN_DELAY > 0:
-                        self.guestTimer = reactor.callLater( IRC_GUEST_LOGIN_DELAY , self.ircAutoGuest )
-                    self.parseBuffer()
+            self.isIRC = True
+            self.gotMagic = True
+            if IRC_GUEST_LOGIN_DELAY > 0:
+                self.guestTimer = reactor.callLater( IRC_GUEST_LOGIN_DELAY , self.ircAutoGuest )
+            self.parseBuffer()
 
     def ircWrite( self , text ):
         """ Writes a line of IRC text (str) to the client. Twisted's
@@ -302,14 +314,9 @@ class HLConnection( GracefulCloseMixin , Protocol ):
                 "HLException on connID=%d packet.type=0x%x fatal=%s: %s" ,
                 self.connID , self.packet.type , ex.fatal , ex.msg
             )
-            if self.isIRC and self.packet.type == HTLC_HDR_LOGIN:
-                self.ircNotice( "Login failed: %s" % ex.msg )
-            elif self.isIRC:
-                if self.packet.irctrap:
-                    # Not sure this is still required since we already return a 421 "Unknown command" reply.
-                    self.transport.write(
-                        ( "NOTICE * :*** HL Error 0x%x [%s] %s\r\n" % ( self.packet.type, self.packet.irctrap, ex.msg ) ).encode( 'mac-roman' )
-                    )
+            if self.isIRC:
+                if self.packet.type == HTLC_HDR_LOGIN:
+                    self.ircNotice( "Login failed: %s" % ex.msg )
             else:
                 packet = HLPacket( HTLS_HDR_TASK , self.packet.seq , 1 )
                 packet.addString( DATA_ERROR , ex.msg )
@@ -326,8 +333,8 @@ class HLConnection( GracefulCloseMixin , Protocol ):
     def idleCheck( self ):
         """ Called a set amount of time after the last non-ping packet, mark us as idle and trick the handlers into sending the change. """
         user = self.factory.getUser( self.connID )
-        if not user.away:
-            # Only send the change if the user is not away and not idle.
+        if user and user.isLoggedIn() and not user.away:
+            # Only send the change if the user is logged in and not away.
             user.status |= STATUS_AWAY
             self.factory.dispatchPacket( self.connID , HLPacket(HTLC_HDR_USER_CHANGE ) )
         del self.idleTimer
@@ -384,6 +391,12 @@ class HLServer( Factory ):
         ports = [ p for p in ( hotlinePort , ircPort ) if p ]
         if not ports:
             return None
+        if hotlinePort and not 1 <= hotlinePort <= 65534:
+            raise SystemExit( "phxd: configuration error: hotline_tls_port must be between 1 and 65534 (port + 1 is used for file transfers)" )
+        if ircPort and not 1 <= ircPort <= 65535:
+            raise SystemExit( "phxd: configuration error: irc_tls_port must be between 1 and 65535" )
+        if hotlinePort and ircPort == hotlinePort + 1:
+            raise SystemExit( "phxd: configuration error: irc_tls_port (%d) conflicts with Hotline TLS file transfer port (%d)" % ( ircPort , hotlinePort + 1 ) )
         from server.HLTLS import ReloadingTLSContextFactory , TLSConfigError
         if not certPath or not keyPath:
             raise SystemExit( "phxd: configuration error: a TLS port is set but tls_cert / tls_key are not" )
@@ -651,6 +664,8 @@ class HLServer( Factory ):
     def broadcastPacket( self , packet , priv = 0 ):
         """ Sends the specified packet to all connected users. If priv is specified, only sends to users with that priv. """
         for ( conn , user ) in self.clients.values():
+            if getattr( conn , "_closing" , False ):
+                continue
             packet.isIRC = conn.isIRC
             if not user.local:
                 self.linker.forwardPacket( packet, user.uid )

@@ -383,3 +383,70 @@ class TestKeepaliveReplies:
         client.register("early")
         client.send("PING :before-login")
         assert client.take() == ["PONG phxd :before-login"]
+
+
+class TestReviewRegressions:
+    def test_cap_ls_without_version_does_not_stall(self, irc_server):
+        client = irc_server.irc_client()
+        client.send("CAP LS")
+        assert any(" CAP * LS :" in line for line in client.take())
+        assert not client.closed
+
+    def test_user_before_nick_in_separate_packets(self, irc_server):
+        client = irc_server.irc_client()
+        client.send("PASS s3cret", "USER tester 0 * :T")
+        assert client.take() == []
+        assert not client.closed
+        client.send("NICK tester")
+        lines = client.take()
+        assert any(" 001 tester " in line for line in lines)
+        assert account_of(client) == "tester"
+
+    def test_server_password_then_nick_emits_no_status_change(self, irc_server):
+        watcher = logged_in_irc_client(irc_server)
+        watcher.take()
+        client = irc_server.irc_client()
+        client.send("PASS tester:s3cret", "NICK dave", "USER dave 0 * :Dave")
+        assert account_of(client) == "tester"
+        assert not any("changed status" in line for line in watcher.take() + client.take())
+
+    def test_pipelined_commands_ignored_after_fatal_login_error(self, irc_server):
+        client = irc_server.irc_client()
+        # Simulate Twisted's async loseConnection (does not fire connectionLost inline).
+        client.transport.loseConnection = lambda: None
+        client.send("PASS tester:wrong", "PRIVMSG NickServ :IDENTIFY tester s3cret")
+        assert client.conn._closing
+        assert not client.user.isLoggedIn()
+
+    def test_idle_check_on_unauthenticated_connection_does_not_broadcast_ghost(self, irc_server):
+        from config import IDLE_TIME
+
+        watcher = logged_in_irc_client(irc_server)
+        watcher.take()
+        lurker = irc_server.irc_client()
+        irc_server.clock.advance(IDLE_TIME - 10)
+        # Keep watcher active so only the unauthenticated connection's idleTimer fires.
+        watcher.send("PRIVMSG #public :still here")
+        watcher.take()
+        irc_server.clock.advance(20)
+        assert lurker.conn.idleTimer is None
+        assert watcher.take() == []
+
+    def test_all_invalid_nick_uses_fallback_prefix_in_chat(self, irc_server):
+        from shared.HLProtocol import DATA_STRING, HTLC_HDR_CHAT
+
+        watcher = logged_in_irc_client(irc_server)
+        hl = irc_server.hotline_client()
+        hl.login("guest", "", "•••")
+        watcher.take()
+        hl.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "hi")])
+        assert f":user{hl.uid} PRIVMSG #public :hi" in watcher.take()
+
+    def test_failed_auto_guest_clears_user_account(self, irc_server):
+        guest = next(a for a in irc_server.database.accounts if a.login == "guest")
+        guest.password = "not-the-md5-of-empty"
+        client = irc_server.irc_client()
+        client.register("alice")
+        irc_server.clock.advance(6)
+        assert client.user.account is None
+        assert not client.user.isLoggedIn()

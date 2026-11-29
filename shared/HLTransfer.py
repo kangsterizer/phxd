@@ -117,6 +117,7 @@ class HLUpload( HLTransfer ):
         self.currentFork = 0
         self.forkSize = 0
         self.forkOffset = 0
+        self.finished = False
     
     def overallPercent( self ):
         done = self.initialSize + self.transferred
@@ -165,6 +166,9 @@ class HLUpload( HLTransfer ):
     
     def finish( self ):
         """ Called when the upload connection closes. If the upload is complete, renames the file, stripping off the .hpf extension. """
+        if self.finished:
+            return
+        self.finished = True
         self.file.close()
         if self.isComplete() and self.path.endswith( ".hpf" ):
             newPath = self.path[:-4]

@@ -26,7 +26,7 @@ class MySQLDatabase (HLDatabase):
         or None if there is no match or the match is ambiguous (several
         accounts differing only by case). """
         cur = self.db.cursor()
-        cur.execute( "SELECT login FROM accounts WHERE LOWER( login ) = LOWER( %s )" , login )
+        cur.execute( "SELECT login FROM accounts WHERE LOWER( login ) = LOWER( %s )" , ( login , ) )
         rows = cur.fetchall()
         cur.close()
         if len( rows ) == 1:

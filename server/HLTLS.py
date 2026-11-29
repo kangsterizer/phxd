@@ -1,4 +1,4 @@
-""" TLS support for phxd's listeners (used for IRC over TLS).
+""" TLS support for phxd's listeners (Hotline, file transfers and IRC over TLS).
 
 ``ReloadingTLSContextFactory`` serves a PEM certificate chain and private
 key, and reloads them when the files change, so a renewed certificate
@@ -51,6 +51,7 @@ class ReloadingTLSContextFactory:
         # Stamp of files that failed to load, so a broken renewal is
         # logged once instead of on every connection.
         self._failedStamp = None
+        self._statFailed = False
         # Load now so a bad configuration fails at startup, not on the
         # first connection.
         self.getContext()
@@ -70,8 +71,11 @@ class ReloadingTLSContextFactory:
         except OSError as e:
             if self._context is None:
                 raise TLSConfigError( "cannot read TLS certificate %r / key %r: %s" % ( self.certPath , self.keyPath , e ) )
-            self._warn( "TLS certificate files unreadable (%s), keeping the current certificate" , e )
+            if not self._statFailed:
+                self._statFailed = True
+                self._warn( "TLS certificate files unreadable (%s), keeping the current certificate" , e )
             return self._context
+        self._statFailed = False
         if stamp != self._stamp and stamp != self._failedStamp:
             try:
                 context = buildServerContext( self.certPath , self.keyPath )
@@ -84,6 +88,7 @@ class ReloadingTLSContextFactory:
             reloaded = self._context is not None
             self._context = context
             self._stamp = stamp
+            self._failedStamp = None
             if reloaded and self.log is not None:
                 self.log.info( "Reloaded TLS certificate %s" , self.certPath )
         return self._context
@@ -114,10 +119,12 @@ class GracefulCloseMixin:
     ``connectionClosed`` from their ``connectionLost``. """
 
     _closeTimer = None
+    _closing = False
     _connectionGone = False
 
     def closeConnection( self ):
         from twisted.internet import reactor
+        self._closing = True
         self.transport.loseConnection()
         if self._closeTimer is None and not self._connectionGone:
             self._closeTimer = reactor.callLater( CLOSE_TIMEOUT , self._abortIfStillOpen )
@@ -128,6 +135,7 @@ class GracefulCloseMixin:
             self.transport.abortConnection()
 
     def connectionClosed( self ):
+        self._closing = True
         self._connectionGone = True
         if self._closeTimer is not None and self._closeTimer.active():
             self._closeTimer.cancel()
