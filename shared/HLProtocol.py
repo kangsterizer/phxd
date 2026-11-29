@@ -36,7 +36,13 @@ except NameError:
     TLS_CERT = ""
     TLS_KEY = ""
 
-# Source prefix for notices from the (virtual) NickServ service.
+MAX_PACKET_SIZE = 1024 * 1024
+
+def _ircSanitizeLine( text ):
+    """ Strips line breaks and NUL bytes to prevent IRC command injection. """
+    if text is None:
+        return ""
+    return text.replace( "\r" , " " ).replace( "\n" , " " ).replace( "\x00" , "" )
 NICKSERV_PREFIX = ":NickServ!NickServ@services"
 
 def buildTrackerClientPacket(name, description, port, users, tlsPort=0):
@@ -428,15 +434,25 @@ class HLPacket:
             if len( data ) < 20:
                 return 0
             ( self.type , self.seq , self.flags , size , check ) = unpack( "!5L", data[0:20] )
+            if size > MAX_PACKET_SIZE:
+                from shared.HLTypes import HLException
+                raise HLException( "Packet too large." , True )
             if ( len( data ) - 20 ) < size:
                 return 0
             if size >= 2:
+                end = 20 + size
                 pos = 20
                 count = unpack( "!H" , data[pos:pos+2] )[0]
                 pos += 2
                 while count > 0:
+                    if pos + 4 > end:
+                        from shared.HLTypes import HLException
+                        raise HLException( "Malformed packet." , True )
                     ( obj_type , obj_size ) = unpack( "!2H", data[pos:pos+4] )
                     pos += 4
+                    if pos + obj_size > end:
+                        from shared.HLTypes import HLException
+                        raise HLException( "Malformed packet." , True )
                     obj = HLObject( obj_type , data[pos:pos+obj_size] )
                     self.addObject( obj )
                     pos += obj_size
@@ -529,14 +545,14 @@ class HLPacket:
         if self.isIRC:
             if self.type == HTLS_HDR_PING:
                 # RFC 2812: PONG <server> :<token from the PING>
-                token = self.getString( DATA_STRING , IRC_SERVER_NAME )
+                token = _ircSanitizeLine( self.getString( DATA_STRING , IRC_SERVER_NAME ) )
                 data = "PONG "+IRC_SERVER_NAME+" :"+token+"\r\n"
             
             elif self.type == HTLS_HDR_CHAT:
                 try:
-                    chat = self.getString(DATA_STRING).split( ": " , 1 )[1].replace( "\r" , " " )
+                    chat = _ircSanitizeLine( self.getString(DATA_STRING).split( ": " , 1 )[1] )
                 except IndexError:
-                    chat = self.getString(DATA_STRING).replace( "\r" , " " )
+                    chat = _ircSanitizeLine( self.getString(DATA_STRING) )
                 try:
                     ( c , u ) = self.server.clients[self.getNumber( DATA_UID )]
                     # this should be hanlded already elsewhere but forgot :(
@@ -554,7 +570,7 @@ class HLPacket:
                 data = ":"+mynick+" PRIVMSG #"+channel+" :"+chat[1:]+"\r\n"
                 
             elif self.type == HTLS_HDR_MSG:
-                chat = self.getString( DATA_STRING )
+                chat = _ircSanitizeLine( self.getString( DATA_STRING , "" ) )
                 try:
                     ( c , u ) = self.server.clients[self.getNumber( DATA_UID )]
                     mynick = ircCheckUserNick( u )
@@ -562,7 +578,7 @@ class HLPacket:
                 except KeyError:
                     mynick = "PHXD"
                     myip = "127.0.0.1"
-                data = ":"+mynick+"!~"+mynick+"@"+myip+" PRIVMSG "+user.nick+" :"+chat.replace( "\r" , " " )+"\r\n"
+                data = ":"+mynick+"!~"+mynick+"@"+myip+" PRIVMSG "+_ircSanitizeLine( user.nick )+" :"+chat+"\r\n"
             
             elif self.type == HTLS_HDR_USER_LEAVE:
                 ( c, u ) = self.server.clients[self.getNumber( DATA_UID )]
@@ -576,7 +592,7 @@ class HLPacket:
             elif self.type == HTLS_HDR_USER_CHANGE:
                 ( c, u ) = self.server.clients[self.getNumber( DATA_UID )]
                 mynick = ircCheckUserNick( u )
-                oldnick = self.getString( DATA_IRC_OLD_NICK )
+                oldnick = _ircSanitizeLine( self.getString( DATA_IRC_OLD_NICK , "" ) )
                 if not u.valid: # Login ? If so, force join the public channel
                     data = ":"+mynick+"!~"+mynick+"@"+u.ip+" JOIN :#public\r\n"
                 else:
@@ -584,7 +600,7 @@ class HLPacket:
                         data = "NOTICE *: *** "+oldnick+" changed status to "+str( u.status )+"\r\n"
                     else:
                         if user.uid == u.uid:
-                            data = ":"+oldnick+"!~"+oldnick+"@"+u.ip+" NICK :"+user.nick+"\r\n"
+                            data = ":"+oldnick+"!~"+oldnick+"@"+u.ip+" NICK :"+_ircSanitizeLine( user.nick )+"\r\n"
                         else:
                             data = ":"+ircNick( u.uid , oldnick )+" NICK "+ircCheckUserNick( u )+"\r\n"
                         
@@ -597,8 +613,9 @@ class HLPacket:
                         ( c , u ) = self.server.clients[uid]
                         mynick = ircCheckUserNick( u )
                         if u.isLoggedIn():
-                            data += ":"+IRC_SERVER_NAME+" 352 "+mynick+" #public "+mynick+" "+u.ip+" "+IRC_SERVER_NAME+" "+u.account.name.replace( " ", "_" )+"\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 315 "+user.nick+" #public :End of /WHO list.\r\n"
+                            acct_name = _ircSanitizeLine( u.account.name ).replace( " ", "_" )
+                            data += ":"+IRC_SERVER_NAME+" 352 "+mynick+" #public "+mynick+" "+u.ip+" "+IRC_SERVER_NAME+" "+acct_name+"\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 315 "+_ircSanitizeLine( user.nick )+" #public :End of /WHO list.\r\n"
                 
                 # HTLC_HDR_USER_INFO then :)
                 elif self.getString( DATA_NICK ):
@@ -613,11 +630,13 @@ class HLPacket:
                     else:
                         proto = "Hotline"
                     
-                    data = ":"+IRC_SERVER_NAME+" 311 "+user.nick+" "+mynick+" ~"+mynick+" "+u.ip+" * :"+u.account.name.replace(" ", "_")+"\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 312 "+user.nick+" "+mynick+" "+IRC_SERVER_NAME+" :http//chatonly.org\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 320 "+user.nick+" "+mynick+" :Using protocol "+proto+"\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 317 "+user.nick+" "+mynick+" "+idle+" 0 :seconds idle, signon time\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 318 "+user.nick+" "+mynick+" :End of /WHOIS list.\r\n"
+                    safe_target = _ircSanitizeLine( user.nick )
+                    acct_name = _ircSanitizeLine( u.account.name ).replace(" ", "_")
+                    data = ":"+IRC_SERVER_NAME+" 311 "+safe_target+" "+mynick+" ~"+mynick+" "+u.ip+" * :"+acct_name+"\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 312 "+safe_target+" "+mynick+" "+IRC_SERVER_NAME+" :http//chatonly.org\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 320 "+safe_target+" "+mynick+" :Using protocol "+proto+"\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 317 "+safe_target+" "+mynick+" "+idle+" 0 :seconds idle, signon time\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 318 "+safe_target+" "+mynick+" :End of /WHOIS list.\r\n"
 
             elif self.type == HTLS_HDR_CHAT_INVITE:
                 chatid = self.getNumber( DATA_CHATID)
@@ -641,7 +660,7 @@ class HLPacket:
                 data = ":"+mynick+"!~"+mynick+"@"+u.ip+" JOIN :#"+str(chatid)+"\r\n"
 
             elif self.type == HTLS_HDR_BROADCAST:
-                data = "NOTICE * :*** BROADCAST: "+self.getString( DATA_STRING )+"\r\n"
+                data = "NOTICE * :*** BROADCAST: "+_ircSanitizeLine( self.getString( DATA_STRING , "" ) )+"\r\n"
 
             # Twisted's transport.write requires bytes in Python 3.
             return data.encode( 'mac-roman' ) if isinstance( data , str ) else data

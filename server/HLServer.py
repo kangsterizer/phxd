@@ -62,6 +62,9 @@ def enableDeadPeerDetection( sock , idle = None , interval = None , count = None
         applied["TCP_USER_TIMEOUT"] = int( userTimeout * 1000 )
     return applied
 
+MAX_BUFFER_SIZE = 1024 * 1024
+MAX_HANDSHAKE_BUFFER = 8192
+
 class HLConnection( GracefulCloseMixin , Protocol ):
     """ Protocol subclass to handle parsing and dispatching of raw hotline data. """
     
@@ -106,6 +109,11 @@ class HLConnection( GracefulCloseMixin , Protocol ):
     def dataReceived( self , data ):
         """ Called when the socket receives data. """
         if self._closing:
+            return
+        limit = MAX_BUFFER_SIZE if self.gotMagic else MAX_HANDSHAKE_BUFFER
+        if len( self.buffer ) + len( data ) > limit:
+            self.factory.log.warning( "Buffer limit exceeded on connID=%d — closing" , self.connID )
+            self.closeConnection()
             return
         try:
             self.factory.log.debug(
@@ -219,7 +227,8 @@ class HLConnection( GracefulCloseMixin , Protocol ):
     def ircNotice( self , text , sender = NICKSERV_PREFIX ):
         """ Sends a NOTICE to this IRC client. """
         user = self.factory.getUser( self.connID )
-        nick = ( user and user.nick ) or "*"
+        nick = ( ( user and user.nick ) or "*" ).replace( "\r" , "" ).replace( "\n" , "" ).replace( "\x00" , "" )
+        text = text.replace( "\r" , " " ).replace( "\n" , " " ).replace( "\x00" , "" )
         self.ircWrite( "%s NOTICE %s :%s\r\n" % ( sender , nick , text ) )
 
     def ircReplyCapLS( self , cmds ):

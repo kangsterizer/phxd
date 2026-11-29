@@ -12,6 +12,10 @@ def _as_str( s ):
         return s.decode( 'mac-roman' )
     return s
 
+def _has_bad_chars( value ):
+    s = _as_str( value or "" )
+    return any( ch in s for ch in ( "\t" , "\r" , "\n" , "\x00" ) )
+
 
 class TextDatabase (HLDatabase):
     """ Text-based implementation of HLDatabase. """
@@ -69,6 +73,8 @@ class TextDatabase (HLDatabase):
 
     def saveAccount( self , acct ):
         """ Saves the specified HLAccount object to the database. If the HLAccount has a non-zero ID, the information is updated, otherwise a new account is inserted. """
+        if any( _has_bad_chars( v ) for v in ( acct.login , acct.name , acct.password , acct.fileRoot ) ):
+            return False
         try:
             fp = open( self.accountsFile , "r" )
             lines = fp.readlines()
@@ -227,8 +233,10 @@ class TextDatabase (HLDatabase):
         if post.id > 0:
             maxid = post.id - 1
         else:
+            clean_login = _as_str( post.login or "" ).replace( "\t" , " " ).replace( "\r" , " " ).replace( "\n" , " " )
+            clean_nick = _as_str( post.nick or "" ).replace( "\t" , " " ).replace( "\r" , " " ).replace( "\n" , " " )
             fp = open( "%s%s%s.txt" % ( self.newsDir , sep , maxid + 1 ) , "w" )
-            fp.write( "%s\t%s\t%s\t%s\n%s" % ( str( maxid + 1 ) , post.date , post.login , post.nick , post.post ) )
+            fp.write( "%s\t%s\t%s\t%s\n%s" % ( str( maxid + 1 ) , post.date , clean_login , clean_nick , post.post ) )
             fp.close()
         return True
     

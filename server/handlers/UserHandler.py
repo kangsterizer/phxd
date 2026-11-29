@@ -4,6 +4,7 @@ from shared.HLUtils import *
 from shared.HLTypes import *
 from config import *
 from hashlib import md5
+import hmac
 import time
 
 def installHandler( server ):
@@ -44,7 +45,12 @@ class UserHandler( HLPacketHandler ):
         # third-party clients whose framing might differ subtly.
         try:
             for obj in packet.objs:
-                hex_data = obj.data.hex() if isinstance( obj.data , (bytes , bytearray) ) else repr( obj.data )
+                if obj.type == DATA_PASSWORD:
+                    hex_data = "<redacted>"
+                elif isinstance( obj.data , (bytes , bytearray) ):
+                    hex_data = obj.data.hex()
+                else:
+                    hex_data = repr( obj.data )
                 server.log.debug(
                     "  login pkt obj type=0x%04x len=%d data=%s" ,
                     obj.type , len( obj.data ) , hex_data ,
@@ -68,8 +74,8 @@ class UserHandler( HLPacketHandler ):
         # and the post-HLEncode form so any encoding mismatch is obvious.
         try:
             server.log.debug(
-                "handleLogin wire bytes  login=%s password=%s" ,
-                raw_login_wire.hex() , raw_pass_wire.hex() ,
+                "handleLogin wire bytes  login=%s password=<%d bytes>" ,
+                raw_login_wire.hex() , len( raw_pass_wire ) ,
             )
             server.log.debug(
                 "handleLogin decoded     login=%s password=<%d bytes>" ,
@@ -101,7 +107,7 @@ class UserHandler( HLPacketHandler ):
         # ``HLEncode`` always returns ``bytes`` (the on-the-wire form)
         # post-port, so feed those directly to md5.
         password_for_hash = password if isinstance( password , (bytes , bytearray) ) else password.encode( 'mac-roman' )
-        if user.account.password != md5( password_for_hash ).hexdigest():
+        if not hmac.compare_digest( user.account.password , md5( password_for_hash ).hexdigest() ):
             # IRC logins carry no nick; keep the one the user already has.
             nick_raw = packet.getString( DATA_NICK , user.nick or "unnamed" )
             if isinstance( nick_raw , (bytes , bytearray) ):
@@ -109,7 +115,7 @@ class UserHandler( HLPacketHandler ):
             user.nick = nick_raw
 
             server.logEvent( LOG_TYPE_LOGIN , "Login failure" , user )
-            server.log.info( "Login failed: bad password for %r (got md5=%s, want=%s)" , login , md5( password_for_hash ).hexdigest() , user.account.password )
+            server.log.info( "Login failed: bad password for %r" , login )
             user.account = None
             raise HLException( "Password is incorrect." , True)
         if user.account.fileRoot == "":
@@ -231,6 +237,7 @@ class UserHandler( HLPacketHandler ):
         # no account, so leave their nickname alone.
         if not user.hasPriv( PRIV_USE_ANY_NAME ) and user.account is not None:
             user.nick = user.account.name
+        user.nick = ( user.nick or "" ).replace( "\r" , "" ).replace( "\n" , "" ).replace( "\x00" , "" )[:MAX_NICK_LEN]
         
         change = HLPacket( HTLS_HDR_USER_CHANGE )
         change.addNumber( DATA_UID , user.uid )
@@ -255,7 +262,7 @@ class UserHandler( HLPacketHandler ):
         
         if not user.hasPriv( PRIV_USER_INFO ) and ( uid != user.uid ):
             raise HLException("You cannot view user information.")
-        if u == None:
+        if u == None or not u.isLoggedIn():
             raise HLException("Invalid user.")
         
         # Format the user's idle time. Use floor-division so each
@@ -316,7 +323,7 @@ class UserHandler( HLPacketHandler ):
         
         if not user.hasPriv( PRIV_KICK_USERS ):
             raise HLException("You are not allowed to disconnect users.")
-        if who == None:
+        if who == None or not who.isLoggedIn():
             raise HLException("Invalid user.")
         if who.account.login != user.account.login and who.hasPriv( PRIV_KICK_PROTECT ):
             raise HLException("%s cannot be disconnected." % who.nick)

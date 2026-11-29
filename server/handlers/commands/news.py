@@ -1,10 +1,16 @@
 from __future__ import absolute_import
 from shared.HLProtocol import *
+from shared.HLTypes import HLException
 from server.handlers.NewsHandler import *
 
 def handle( server , user , arg , ref ):
+    if not user.hasPriv( PRIV_READ_NEWS ):
+        raise HLException( "You are not allowed to read the news." )
     if len( arg ) > 0:
-        limit = int( arg )
+        try:
+            limit = max( 0 , int( arg ) )
+        except ValueError:
+            limit = 100
     else:
         limit = 100
     

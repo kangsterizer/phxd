@@ -1,36 +1,59 @@
 import os
+import re
+import shlex
 import subprocess
 
+_SAFE_CMD_RE = re.compile( r'^[A-Za-z0-9_-]+$' )
+
 def shell_exec(user, cmd, arg):
-    os.environ['_LOGIN'] = user.account.login
-    os.environ['_UID'] = str(user.uid)
-    os.environ['_IP'] = user.ip
-    os.environ['_ICON'] = str(user.icon)
-    os.environ['_COLOR'] = str(user.status)
-    # ``user.nick`` is normally a ``str`` after the protocol port, but in
-    # rare paths (e.g. raw bytes from the wire before parse decoded them)
-    # it can still be ``bytes``; tolerate both so the script env is sane.
+    if not isinstance( cmd , str ) or not _SAFE_CMD_RE.fullmatch( cmd ):
+        return None
+    exec_dir = os.path.realpath( os.path.join( "." , "support" , "exec" ) )
+    script_path = os.path.realpath( os.path.join( exec_dir , cmd ) )
+    if os.path.dirname( script_path ) != exec_dir or not os.path.isfile( script_path ) or not os.access( script_path , os.X_OK ):
+        return None
+
+    try:
+        argv = shlex.split( arg ) if arg else []
+    except ValueError:
+        return None
+
     nick = user.nick
     if isinstance( nick , (bytes , bytearray) ):
         nick = nick.decode( 'mac-roman' )
-    os.environ['_NICK'] = nick
-    os.environ['_NAME'] = user.account.name
-    os.environ['_PRIVS'] = str(user.account.privs)
-    os.environ['_FROOT'] = user.account.fileRoot
     proto = "IRC" if user.isIRC else "Hotline"
-    os.environ['_PROTO'] = proto
 
-    path = cmd + " " + arg
-    path = path.replace('..', '')
-    path = "./support/exec/" + path
+    def _clean( val ):
+        return str( val ).replace( '\x00' , '' )
 
-    with subprocess.Popen(path, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE) as proc:
-        ret = proc.stdout.read().decode()
-        err = proc.stderr.read().decode()
+    env = os.environ.copy()
+    env['_LOGIN'] = _clean( user.account.login if user.account else '' )
+    env['_UID'] = _clean( user.uid )
+    env['_IP'] = _clean( user.ip )
+    env['_ICON'] = _clean( user.icon )
+    env['_COLOR'] = _clean( user.status )
+    env['_NICK'] = _clean( nick )
+    env['_NAME'] = _clean( user.account.name if user.account else '' )
+    env['_PRIVS'] = _clean( user.account.privs if user.account else 0 )
+    env['_FROOT'] = _clean( user.account.fileRoot if user.account else '' )
+    env['_PROTO'] = proto
 
-    if err:
+    try:
+        proc = subprocess.run(
+            [script_path] + argv,
+            shell=False,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=5,
+        )
+    except ( OSError , subprocess.TimeoutExpired ):
         return None
-    return ret
+
+    if proc.returncode != 0 or proc.stderr:
+        return None
+    return proc.stdout.decode( 'utf-8' , errors = 'replace' )
 
 #from twisted.internet import utils
 
