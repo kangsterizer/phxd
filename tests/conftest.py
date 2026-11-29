@@ -140,6 +140,16 @@ class FakeServer:
         # should subclass FakeServer and override.
         return None
 
+    def getOrderedUserlist(self):
+        # Nobody else online unless a test says so.
+        return []
+
+    # The real nickname rules, run against this fake's database and user list.
+    from server.HLServer import HLServer as _HLServer
+    nickProblem = _HLServer.nickProblem
+    freeNick = _HLServer.freeNick
+    del _HLServer
+
 
 # ---------------------------------------------------------------------------
 # Account / user fixtures

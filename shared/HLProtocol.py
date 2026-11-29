@@ -200,6 +200,28 @@ def cleanNick( nick ):
         nick = nick.decode( 'mac-roman' )
     return CONTROL_CHARS.sub( "" , nick or "" )
 
+# Characters that pass for others in a nickname, mapped after the nickname is
+# lowercased and its accents dropped. The protocol's character set is Mac Roman,
+# so these are the lookalikes there are. i, l, 1, | and dotless i are all one
+# letter here (so CatKiIler and CatKi11er are CatKiller); a few genuinely
+# different names then count as the same (Bill and Bili), which is the price.
+_NICK_LOOKALIKES = str.maketrans( {
+    "0": "o" , "1": "l" , "i": "l" , "|": "l" , "\u0131": "l" , "\u00a1": "l" ,
+    "\u00f8": "o" , "\u00e6": "ae" , "\u0153": "oe" , "\u00df": "ss" ,
+    "\u00b5": "u" , "\u03bc": "u" , "\u0192": "f" ,
+} )
+
+def nickKey( nick ):
+    """ The form nicknames are compared in, so that one can't pass for
+    another: lower case, accents dropped, lookalikes merged, letters and
+    digits only ("Cät Kı11er", "CATKILLER" and "cat_killer" are the same).
+    A nickname with no letters or digits is compared as it is, lower case. """
+    import unicodedata
+    nick = cleanNick( nick )
+    folded = unicodedata.normalize( "NFKD" , nick.lower() ).translate( _NICK_LOOKALIKES )
+    key = "".join( c for c in folded if c.isascii() and c.isalnum() )
+    return key or nick.lower()
+
 def ircText( text ):
     """ Makes text safe to put inside a single IRC line: CR and LF would
     end the line and start a new (forged) one, NUL is forbidden. """

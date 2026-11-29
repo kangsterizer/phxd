@@ -28,12 +28,16 @@ def handle( server , user , arg , ref):
         server.sendPacket( user.uid , chat )
         return
 
+    if var == "name":
+        # Moderators may give any name: the nickname rules don't apply here.
+        val = cleanNick( val )[:MAX_NICK_LEN]
+
     chat.addString( DATA_STRING , "\r0wning %s, %s=%s" % (uid, var, val) )
     server.sendPacket( user.uid, chat )
     if ( var == "color" ):
         tuser.status = ( val & ~STATUS_ADMIN ) | ( tuser.status & STATUS_ADMIN )
     elif ( var == "name" ):
-        tuser.nick = cleanNick( val )
+        tuser.nick = val
     elif ( var == "icon" ):
         tuser.icon = val
     server.dispatchPacket( tuser.uid , HLPacket(HTLC_HDR_USER_CHANGE) )

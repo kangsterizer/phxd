@@ -989,7 +989,51 @@ class HLServer( Factory ):
             if user.isLoggedIn():
                 userlist.append( user )
         return userlist
-    
+
+    def nickProblem( self , user , nick ):
+        """ Why ``user`` may not use ``nick``, or None if they may.
+
+        Nicknames are compared by nickKey (case, spaces, punctuation,
+        accents and lookalikes ignored). A user may always use their own
+        account's login or name, even in several sessions, and moderators may use
+        any. Otherwise a
+        nickname may not be another account's login or name, whether that
+        account is online or not, nor the nickname of another online user. """
+        # Moderators (those who may disconnect users) are trusted with any name.
+        if user.hasPriv( PRIV_KICK_USERS ):
+            return None
+        key = nickKey( nick )
+        own = user.account
+        if ( own is not None ) and key in ( nickKey( own.login ) , nickKey( own.name ) ):
+            return None
+        for acct in self.database.listAccounts():
+            if ( own is not None ) and ( acct.login == own.login ):
+                continue
+            if key in ( nickKey( acct.login ) , nickKey( acct.name ) ):
+                return "That nickname belongs to another account."
+        for other in self.getOrderedUserlist():
+            if ( other.uid != user.uid ) and ( nickKey( other.nick ) == key ):
+                return "That nickname is already in use."
+        return None
+
+    def freeNick( self , user , nick ):
+        """ A nickname ``user`` may use at login, close to ``nick``: ``nick``
+        itself, their account's name if ``nick`` belongs to another account,
+        or a numbered ``nick`` if someone online already has it. """
+        problem = self.nickProblem( user , nick )
+        if problem is None:
+            return nick
+        if ( problem != "That nickname is already in use." ) and ( user.account is not None ):
+            return cleanNick( user.account.name )[:MAX_NICK_LEN]
+        # IRC nicknames have no spaces.
+        sep = "" if user.isIRC else " "
+        for n in range( 2 , 1000 ):
+            suffix = "%s%d" % ( sep , n )
+            candidate = nick[:MAX_NICK_LEN - len( suffix )] + suffix
+            if self.nickProblem( user , candidate ) is None:
+                return candidate
+        return cleanNick( user.account.name )[:MAX_NICK_LEN] if user.account else nick
+
     def createChat( self ):
         """ Creates and registers a new private chat, returns the ID of the newly created chat. """
         self.lastChatID += 1

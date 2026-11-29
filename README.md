@@ -240,6 +240,13 @@ The server will **"force-join"** you to the **#public** channel. This channel ac
 Hotline users appear as `<uid>_<nick>`, with characters IRC doesn't allow in nicks removed (an apostrophe becomes a backtick).
 To issue a **private message**, simply call `/msg <targetnick> message contents` with the nick as listed in the channel (e.g. ``/msg 3_Cat`Killer hello``), like you would on a "normal" IRC server.
 
+**Nicknames** can't be used to impersonate someone, on Hotline and IRC alike:
+* a nickname that is another account's login or name is not allowed, whether that account's user is online or not;
+* nor is a nickname another user online already has;
+* your own account's login and name are always allowed, in any number of sessions.
+
+Nicknames are compared ignoring case, spaces, punctuation and accents, and letters that pass for one another (`i`, `l`, `1`, `|`; `0` and `o`; ...): `Cät Kı11er` counts as `CatKiller`. Logging in is never refused for this: a nickname that belongs to another account is replaced by your account's name (e.g. `Guest Account`), and one already in use gets a number (`unnamed 2`). Changing to such a nickname later is refused, and IRC clients get the usual "nickname is already in use" reply. Moderators (accounts allowed to disconnect users) may use any nickname, and `/0wn` can give anyone any name. With the MySQL database, account names are not reserved, since it can't list accounts; nicknames online are still checked.
+
 **Server commands** (such as `help`, `version` or `test`) are typed in the chat. Hotline users type them with a `/` (e.g. `/version`). IRC clients treat a line starting with `/` as a command of their own: they send `/version` to the server as the IRC command `VERSION`, which **phxd** answers with **"421: Unknown command"**. In an IRC client, type them with a `!` instead:
 
 | Client | Type | Notes |

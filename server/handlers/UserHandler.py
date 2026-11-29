@@ -165,6 +165,9 @@ class UserHandler( HLPacketHandler ):
         if user.account.fileRoot == "":
             user.account.fileRoot = FILE_ROOT
         
+        # The nickname an IRC client registered with: if it isn't free, the
+        # client is told its new one below.
+        registeredNick = user.nick
         self.handleUserChange( server , user , packet )
         
         # The post-login handshake is three packets, in this order. The
@@ -224,6 +227,9 @@ class UserHandler( HLPacketHandler ):
         if user.isIRC:
             ( c , u ) = server.clients[user.uid]
             user.nick = user.nick.replace( " " , "_" )
+            if user.nick != registeredNick:
+                # Renamed at login (taken, or another account's name).
+                c.send( ( ":%s!~%s@localhost NICK :%s\r\n" % ( ircText( registeredNick ) , ircText( registeredNick ) , ircText( user.nick ) ) ).encode( 'mac-roman' ) )
 
             c.send(
                 ( ":%s!~%s@localhost JOIN :#public\r\n" % (user.nick, user.nick) ).encode( 'mac-roman' )
@@ -263,28 +269,40 @@ class UserHandler( HLPacketHandler ):
                 and not server.allowRate( "userchange" , user.uid , 10 , 10 ):
             return
         oldnick = user.nick
-        user.nick = cleanNick( packet.getString( DATA_NICK , user.nick ) )
+        wanted = cleanNick( packet.getString( DATA_NICK , user.nick ) )[:MAX_NICK_LEN]
+        # Check to see if they can use any name; if not, set their nickname to their account name.
+        # Users that aren't logged in yet (e.g. hit by the idle check) have
+        # no account, so leave their nickname alone.
+        if not user.hasPriv( PRIV_USE_ANY_NAME ) and user.account is not None:
+            wanted = cleanNick( user.account.name )[:MAX_NICK_LEN]
+        if user.account is not None:
+            if not user.isLoggedIn():
+                # Logging in: never refused, but a nickname that is taken or
+                # belongs to another account is replaced by a free one.
+                wanted = server.freeNick( user , wanted )
+            elif wanted != oldnick:
+                problem = server.nickProblem( user , wanted )
+                if problem is not None:
+                    if user.isIRC:
+                        # IRC's "nickname is already in use": the client keeps its nick.
+                        ( c , u ) = server.clients[user.uid]
+                        c.ircWrite( ":%s 433 %s %s :%s\r\n" % ( IRC_SERVER_NAME , ircText( oldnick ) ,
+                                                                ircText( wanted ).replace( " " , "_" ) , problem ) )
+                        return
+                    raise HLException( problem )
+        user.nick = wanted
         user.icon = packet.getNumber( DATA_ICON , user.icon ) & 0xFFFF
         color = packet.getNumber( DATA_COLOR , user.color )
         if ( color is not None ) and ( -1 <= color <= 0xFFFFFFFF ):
             # Sent back to clients as 32 bits: ignore anything larger.
             user.color = color
         
-        # Limit nickname length.
-        user.nick = user.nick[:MAX_NICK_LEN]
-        
         # Set their admin status according to their kick priv.
         #if user.hasPriv( PRIV_KICK_USERS ):
         #   user.status |= STATUS_ADMIN
         #else:
         #   user.status &= ~STATUS_ADMIN
-        
-        # Check to see if they can use any name; if not, set their nickname to their account name.
-        # Users that aren't logged in yet (e.g. hit by the idle check) have
-        # no account, so leave their nickname alone.
-        if not user.hasPriv( PRIV_USE_ANY_NAME ) and user.account is not None:
-            user.nick = cleanNick( user.account.name )
-        
+
         change = HLPacket( HTLS_HDR_USER_CHANGE )
         change.addNumber( DATA_UID , user.uid )
         change.addString( DATA_NICK , user.nick )
@@ -427,5 +445,11 @@ class UserHandler( HLPacketHandler ):
         # If the AGREED packet carries nick/icon, treat it like a
         # USER_CHANGE so any updates broadcast correctly.
         if packet.getString( DATA_NICK , None ) is not None:
-            self.handleUserChange( server , user , packet )
+            try:
+                self.handleUserChange( server , user , packet )
+            except HLException:
+                # The nickname it logged in with was taken or another
+                # account's: it keeps the one it was given, without an
+                # error on top of the agreement.
+                pass
         server.sendPacket( user.uid , HLPacket( HTLS_HDR_TASK , packet.seq ) )
