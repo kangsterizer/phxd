@@ -1,13 +1,17 @@
 from __future__ import absolute_import
 from shared.HLProtocol import *
+from shared.HLTypes import HLException
 
 def handle( server , user , arg , ref):
+    if not user.hasPriv( PRIV_MODIFY_USERS ):
+        raise HLException( "You are not allowed to use /0wn." )
     chat = HLPacket( HTLS_HDR_CHAT)
     try:
-        uid = int(arg.split()[0])
-        var = arg.split()[1]
-        val = arg.split()[2]
-    except:
+        parts = arg.split()
+        uid = int(parts[0])
+        var = parts[1]
+        val = parts[2]
+    except ( IndexError , ValueError ):
         chat.addString( DATA_STRING , "\rUsage: /0wn uid variable value (and not var=value)" )
         server.sendPacket( user.uid , chat )
         return
@@ -21,12 +25,22 @@ def handle( server , user , arg , ref):
         server.sendPacket( user.uid , chat )
         return
 
+    try:
+        if ( var == "color" ):
+            tuser.status = int(val)
+        elif ( var == "name" ):
+            tuser.nick = val
+        elif ( var == "icon" ):
+            tuser.icon = int(val)
+        else:
+            chat.addString( DATA_STRING , "\rUsage: /0wn uid variable value (color|name|icon)" )
+            server.sendPacket( user.uid , chat )
+            return
+    except ValueError:
+        chat.addString( DATA_STRING , "\rInvalid value for %s." % var )
+        server.sendPacket( user.uid , chat )
+        return
+
     chat.addString( DATA_STRING , "\r0wning %s, %s=%s" % (uid, var, val) )
     server.sendPacket( user.uid, chat )
-    if ( var == "color" ):
-        tuser.status = int(val)
-    elif ( var == "name" ):
-        tuser.nick = val
-    elif ( var == "icon" ):
-        tuser.icon = int(val)
     server.dispatchPacket( tuser.uid , HLPacket(HTLC_HDR_USER_CHANGE) )

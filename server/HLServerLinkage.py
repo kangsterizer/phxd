@@ -27,8 +27,13 @@ class LinkConnection( Protocol ):
     
     def connectionLost( self, reason ):
         print("link connection lost")
+        if self in self.factory.links:
+            self.factory.links.remove( self )
     
     def dataReceived( self, data ):
+        if len( self.buffer ) + len( data ) > 1024 * 1024:
+            self.transport.loseConnection()
+            return
         self.buffer += data
         self.parseBuffer()
     
@@ -102,7 +107,8 @@ class HLServerLinker( Factory ):
     def __init__( self, server ):
         self.server = server
         self.links = []
-        reactor.listenTCP( LINK_PORT, self )
+        if ENABLE_SERVER_LINKING:
+            reactor.listenTCP( LINK_PORT, self )
     
     def buildProtocol( self, addr ):
         print("got link connection from %s" % addr.host)
@@ -113,6 +119,8 @@ class HLServerLinker( Factory ):
         self.links.append( link )
     
     def link( self, addr, port ):
+        if not ENABLE_SERVER_LINKING:
+            return
         print("linking to %s:%d" % (addr,port))
         c = ClientCreator( reactor, LinkConnection, self )
         c.connectTCP( addr, port )

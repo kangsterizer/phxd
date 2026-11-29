@@ -3,7 +3,9 @@ from shared.HLProtocol import *
 from shared.HLTypes import *
 from shared.HLUtils import *
 from config import *
-import os , time
+import os , re , time
+
+_SAFE_CMD_RE = re.compile( r'^[A-Za-z0-9_-]+$' )
 
 def installHandler( server ):
     server.registerPacketHandler( ChatHandler() )
@@ -13,6 +15,8 @@ def dispatchCommand( server , user , line , ref ):
     if ( line[0] == '/' ) or ( line[0] == '\\' ) or ( user.isIRC and line[0] == '!' ):
         parts = line.split( None , 1 )
         cmd = parts[0][1:]
+        if not _SAFE_CMD_RE.fullmatch( cmd ):
+            return False
         args = ""
         if len( parts ) > 1:
             args = parts[1]
@@ -86,6 +90,8 @@ class ChatHandler( HLPacketHandler ):
         pchat = server.getChat( ref )
         
         if user.hasPriv( PRIV_SEND_CHAT ) and ( len( str ) > 0 ):
+            if ref > 0 and ( pchat is None or not pchat.hasUser( user ) ):
+                raise HLException( "You are not in this chat." )
             str = str.replace( "\n" , "\r" )
             lines = str.split( "\r" )
             format = ( CHAT_FORMAT , EMOTE_FORMAT )[( opt > 0 )]
@@ -237,9 +243,10 @@ class ChatHandler( HLPacketHandler ):
         ref = packet.getNumber( DATA_CHATID , 0 )
         sub = packet.getString( DATA_SUBJECT , "" )
         chat = server.getChat( ref )
-        if chat != None:
-            subject = HLPacket( HTLS_HDR_CHAT_SUBJECT )
-            subject.addInt32( DATA_CHATID , ref )
-            subject.addString( DATA_SUBJECT , sub )
-            for u in chat.users:
-                server.sendPacket( u.uid , subject )
+        if chat == None or not chat.hasUser( user ):
+            raise HLException( "You are not in this chat." )
+        subject = HLPacket( HTLS_HDR_CHAT_SUBJECT )
+        subject.addInt32( DATA_CHATID , ref )
+        subject.addString( DATA_SUBJECT , sub )
+        for u in chat.users:
+            server.sendPacket( u.uid , subject )

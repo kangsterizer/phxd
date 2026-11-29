@@ -50,6 +50,11 @@ def _to_str( s ):
         return s.decode( 'mac-roman' )
     return s
 
+def _validate_account_field( value , label ):
+    """ Reject tab/newline/NUL characters that would corrupt tab-delimited DB rows. """
+    if any( ch in value for ch in ( "\t" , "\r" , "\n" , "\x00" ) ):
+        raise HLException( "Invalid %s." % label )
+
 def installHandler( server ):
     server.registerPacketHandler( AcctHandler() )
 
@@ -79,7 +84,7 @@ class AcctHandler( HLPacketHandler ):
         
         reply = HLPacket( HTLS_HDR_TASK , packet.seq )
         reply.addString( DATA_LOGIN , HLEncode( acct.login ) )
-        reply.addString( DATA_PASSWORD , HLEncode( acct.password ) )
+        reply.addBinary( DATA_PASSWORD , b"\x00" if acct.password else b"" )
         reply.addString( DATA_NICK , acct.name )
         reply.addInt64( DATA_PRIVS , acct.privs )
         server.sendPacket( user.uid , reply )
@@ -93,6 +98,7 @@ class AcctHandler( HLPacketHandler ):
         acct = server.database.loadAccount( login )
         if not user.hasPriv( PRIV_MODIFY_USERS ):
             raise HLException("You cannot modify accounts.")
+        _validate_account_field( name , "name" )
         if acct == None:
             raise HLException("Invalid account.")
         
@@ -115,6 +121,10 @@ class AcctHandler( HLPacketHandler ):
         
         if not user.hasPriv( PRIV_CREATE_USERS ):
             raise HLException("You cannot create accounts.")
+        if not login:
+            raise HLException("Invalid login.")
+        _validate_account_field( login , "login" )
+        _validate_account_field( name , "name" )
         if server.database.loadAccount( login ) != None:
             raise HLException("Login already exists.")
         
@@ -214,6 +224,8 @@ class AcctHandler( HLPacketHandler ):
             if not target_login:
                 server.log.warning( "tranUpdateUser record had no login — skipping" )
                 continue
+            _validate_account_field( target_login , "login" )
+            _validate_account_field( new_login , "login" )
 
             existing = server.database.loadAccount( target_login )
 
@@ -221,6 +233,7 @@ class AcctHandler( HLPacketHandler ):
             name = sub.get( DATA_NICK , b"" )
             if isinstance( name , (bytes , bytearray) ):
                 name = name.decode( 'mac-roman' )
+            _validate_account_field( name , "name" )
             privs_bytes = sub.get( DATA_PRIVS , None )
             # DATA_PRIVS is 8 raw bytes from the v1.5+ editor — Mobius
             # access-bitmap layout. Stash as uint64 so it round-trips
@@ -237,6 +250,11 @@ class AcctHandler( HLPacketHandler ):
                 # round-tripping through delete + create when the login
                 # actually changed; otherwise just update in place.
                 rename = ( DATA_STRING in sub ) and ( target_login != new_login )
+                if rename:
+                    if not new_login:
+                        raise HLException( "Invalid login." )
+                    if server.database.loadAccount( new_login ) is not None:
+                        raise HLException( "Login already exists." )
 
                 existing.name = name or existing.name
                 if privs_int is not None:
@@ -270,6 +288,8 @@ class AcctHandler( HLPacketHandler ):
                 # Create.
                 if not user.hasPriv( PRIV_CREATE_USERS ):
                     raise HLException( "You cannot create accounts." )
+                if not new_login:
+                    raise HLException( "Invalid login." )
                 acct = HLAccount( new_login )
                 acct.name = name
                 if privs_int is not None:

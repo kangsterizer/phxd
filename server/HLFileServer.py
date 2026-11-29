@@ -9,6 +9,7 @@ from shared.HLTransfer import *
 from config import *
 from server.HLTLS import GracefulCloseMixin
 import os
+import secrets
 
 class HLTransferConnection( GracefulCloseMixin , Protocol ):
     #__implements__ = Protocol.__implements__ + ( IProducer , )
@@ -60,8 +61,9 @@ class HLTransferConnection( GracefulCloseMixin , Protocol ):
                 self.buffer = self.buffer[16:]
                 self.gotMagic = True
                 self.info = self.factory.findTransfer( xfid )
-                if self.info == None:
-                    # Invalid xfer ID, kill the connection.
+                if proto != HLCharConst( "HTXF" ) or self.info == None or self.info.startTime > 0:
+                    # Invalid magic, unknown ID, or already-claimed xfer ID: kill the connection.
+                    self.info = None
                     self.closeConnection()
                 else:
                     if self.info.type == XFER_TYPE_UPLOAD:
@@ -106,19 +108,26 @@ class HLFileServer (Factory):
         """ Accepts file transfers over TLS on ``port`` too. """
         reactor.listenSSL( port , self , contextFactory )
     
+    def _nextTransferID( self ):
+        """ Returns a non-zero random 32-bit transfer ID not currently in use. """
+        while True:
+            xfid = secrets.randbelow( 0xFFFFFFFF ) + 1
+            if xfid not in self.transfers:
+                return xfid
+
     def addUpload( self , owner , path ):
         """ Adds an upload to the list of transfers. """
-        self.lastTransferID += 1
-        info = HLUpload( self.lastTransferID , path , owner )
-        self.transfers[self.lastTransferID] = info
+        xfid = self._nextTransferID()
+        info = HLUpload( xfid , path , owner )
+        self.transfers[xfid] = info
         self.timeouts[info.id] = reactor.callLater( XFER_START_TIMEOUT , self.timeoutTransfer , info.id )
         return info
     
     def addDownload( self , owner , path , offset ):
         """ Adds a download to the list of transfers. """
-        self.lastTransferID += 1
-        info = HLDownload( self.lastTransferID , path , owner , offset )
-        self.transfers[self.lastTransferID] = info
+        xfid = self._nextTransferID()
+        info = HLDownload( xfid , path , owner , offset )
+        self.transfers[xfid] = info
         self.timeouts[info.id] = reactor.callLater( XFER_START_TIMEOUT , self.timeoutTransfer , info.id )
         return info
     

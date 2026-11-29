@@ -1,16 +1,18 @@
 from __future__ import absolute_import
 from __future__ import print_function
+import re
 from shared.HLTypes import *
 import server.database
 
 def getDatabase( type ):
     """ Returns a HLDatabase subclass based on the type string (used as a prefix). """
+    if not isinstance( type , str ) or not re.fullmatch( r'[A-Za-z0-9_]+' , type ):
+        return None
     cls = "%sDatabase" % type
     try:
         mod = __import__( "server.database.%s" % cls , None , None , "server.database" )
-        db = eval( "mod.%s()" % cls )
-        return db
-    except ImportError:
+        return getattr( mod , cls )()
+    except ( ImportError , AttributeError ):
         print("error importing server.database.%s" % cls)
         return None
 
