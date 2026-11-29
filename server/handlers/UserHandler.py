@@ -9,6 +9,30 @@ import time
 # Checked against when an account doesn't exist (see handleLogin).
 DUMMY_HASH = hashPassword( "phxd-no-such-account" )
 
+def readAgreement( server ):
+    """ Returns the connection agreement text (str, CR line endings), or ""
+    if there is none.
+
+    The file is read on every login so admins can edit it without
+    restarting the server. It is whatever the editor saved (typically
+    UTF-8 with LF line endings), while Hotline expects CR line endings. If
+    the file is missing or unreadable, the text is empty: clients still get
+    an (empty) agreement, which unblocks them. """
+    try:
+        with open( SERVER_AGREEMENT_PATH , "rb" ) as fp:
+            raw = fp.read()
+    except ( IOError , OSError ) as e:
+        server.log.warning(
+            "agreement file %r unreadable (%s) — pushing empty agreement" ,
+            SERVER_AGREEMENT_PATH , e ,
+        )
+        return ""
+    # Decode as UTF-8 (handles non-ASCII characters like em-dashes); invalid
+    # bytes become replacement characters rather than crashing.
+    text = raw.decode( 'utf-8' , errors = 'replace' )
+    # Hotline / classic Mac line endings are CR, not LF.
+    return text.replace( '\r\n' , '\r' ).replace( '\n' , '\r' ).strip( '\r' )
+
 def installHandler( server ):
     server.registerPacketHandler( UserHandler() )
 
@@ -181,35 +205,14 @@ class UserHandler( HLPacketHandler ):
         # "no agreement" field instead of the text; clients then agree on
         # their own and finish logging in.
         agreement = HLPacket( HTLS_HDR_SHOW_AGREEMENT )
+        agreement_text = None
         if user.hasPriv( PRIV_NO_AGREEMENT ):
             agreement.addInt16( DATA_NOAGREEMENT , 1 )
         else:
-            # Read the agreement text fresh on every login so admins can edit
-            # support/agreement.txt without restarting the server. The file
-            # on disk is whatever the editor saved (typically UTF-8 with LF
-            # line endings), but Hotline clients expect mac-roman text with
-            # CR line endings — so we normalise both before pushing. If the
-            # file is missing or unreadable, push an empty body so the
-            # client at least unblocks instead of hanging forever.
-            try:
-                with open( SERVER_AGREEMENT_PATH , "rb" ) as fp:
-                    agreement_raw = fp.read()
-                # Decode as UTF-8 first (handles non-ASCII chars like em-dashes
-                # without crashing); fall back to a replacement char for any
-                # bytes that aren't valid UTF-8.
-                agreement_text = agreement_raw.decode( 'utf-8' , errors = 'replace' )
-                # Hotline / classic Mac line endings are CR, not LF.
-                agreement_text = agreement_text.replace( '\r\n' , '\r' ).replace( '\n' , '\r' )
-                # Mac-roman is the wire encoding; replace anything outside the
-                # mac-roman set with '?' rather than crashing.
-                agreement_bytes = agreement_text.encode( 'mac-roman' , errors = 'replace' )
-            except ( IOError , OSError ) as e:
-                server.log.warning(
-                    "agreement file %r unreadable (%s) — pushing empty agreement" ,
-                    SERVER_AGREEMENT_PATH , e ,
-                )
-                agreement_bytes = b""
-            agreement.addBinary( DATA_STRING , agreement_bytes )
+            agreement_text = readAgreement( server )
+            # Mac-roman is the wire encoding; replace anything outside the
+            # mac-roman set with '?' rather than crashing.
+            agreement.addBinary( DATA_STRING , agreement_text.encode( 'mac-roman' , errors = 'replace' ) )
         server.sendPacket( user.uid , agreement )
         server.logEvent( LOG_TYPE_LOGIN , "Login successful" , user )
         server.database.updateAccountStats( login , 0 , 0 , True )
@@ -235,6 +238,14 @@ class UserHandler( HLPacketHandler ):
             data += "%s NOTICE %s :You are now identified for %s.\r\n" % ( NICKSERV_PREFIX , user.nick , login )
             data += "NOTICE * :*** You have been forced to join #public\r\n"
             c.send( data.encode( 'mac-roman' ) )
+            if agreement_text:
+                # IRC has no agreement window: show the text as notices.
+                # Those who stay connected have seen it.
+                sender = ":" + IRC_SERVER_NAME
+                c.ircNotice( "*** Server agreement:" , sender )
+                for line in agreement_text.split( "\r" ):
+                    # A notice can't be empty; keep blank lines as spacing.
+                    c.ircNotice( line or " " , sender )
         
         # show welcome msg, needs script support in exec/login !!!
         ret = ""

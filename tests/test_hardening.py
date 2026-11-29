@@ -1856,3 +1856,29 @@ def test_no_agreement_privilege_skips_the_agreement_text(irc_server):
     assert packet.getNumber(DATA_NOAGREEMENT) is None
     # The text field (empty here: the test server has no agreement file).
     assert any(obj.type == DATA_STRING for obj in packet.objs)
+
+
+def test_irc_users_see_the_agreement_unless_privileged(irc_server, tmp_path, monkeypatch):
+    import server.handlers.UserHandler as user_handler
+    from shared.HLProtocol import IRC_SERVER_NAME, PRIV_NO_AGREEMENT
+
+    agreement = tmp_path / "agreement.txt"
+    agreement.write_text("Be nice.\n\nNo spam.\n", encoding="utf-8")
+    monkeypatch.setattr(user_handler, "SERVER_AGREEMENT_PATH", str(agreement))
+
+    def irc_login(login, password):
+        client = irc_server.irc_client()
+        client.register("eve")
+        client.send(f"PRIVMSG loginserv {login} {password}".rstrip())
+        assert client.user.isLoggedIn()
+        return [l for l in client.take() if " NOTICE " in l and l.startswith(":" + IRC_SERVER_NAME)]
+
+    notices = irc_login("guest", "")
+    texts = [l.split(" :", 1)[1] for l in notices]
+    assert texts[:4] == ["*** Server agreement:", "Be nice.", " ", "No spam."]
+
+    database = irc_server.server.database
+    account = database.loadAccount("tester")
+    account.privs = int(account.privs) | PRIV_NO_AGREEMENT
+    database.saveAccount(account)
+    assert not any("Server agreement" in l for l in irc_login("tester", "s3cret"))
