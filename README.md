@@ -232,6 +232,16 @@ The server will **"force-join"** you to the **#public** channel. This channel ac
 Hotline users appear as `<uid>_<nick>`, with characters IRC doesn't allow in nicks removed (an apostrophe becomes a backtick).
 To issue a **private message**, simply call `/msg <targetnick> message contents` with the nick as listed in the channel (e.g. ``/msg 3_Cat`Killer hello``), like you would on a "normal" IRC server.
 
+**Server commands** (such as `help`, `version` or `test`) are typed in the chat. Hotline users type them with a `/` (e.g. `/version`). IRC clients treat a line starting with `/` as a command of their own: they send `/version` to the server as the IRC command `VERSION`, which **phxd** answers with **"421: Unknown command"**. In an IRC client, type them with a `!` instead:
+
+| Client | Type | Notes |
+|---|---|---|
+| Hotline | `/version` | `\version` works too; `!version` is sent as ordinary chat. |
+| IRC | `!version` | Works in any IRC client. |
+| IRC | `//version` | Only in clients that send `//` as a chat line starting with `/` (e.g. HexChat, WeeChat). Other clients give `//` a meaning of their own (in mIRC it evaluates the line as a command). |
+
+`help` lists the available commands. The replies of `help`, `version` and `test` are only shown to the user who typed them. The `test` command, which shows your own account details, is not available to the guest account.
+
 # Caveats
 Not all standard IRC commands are supported, unsupported commands will be replied by **"421: Unknown command"**.
 Issuing any other commands than **"NICK"**, **"USER"**, **"PASS"** or **"CAP"** before registering will be replied with **"421: Unknown command"** and will trigger a connection closure by the server. **phxd** supports no IRCv3 capabilities: **"CAP LS"** is answered with an empty list and capability requests are refused.
