@@ -46,6 +46,9 @@ log_level: INFO
 # max_connections_per_ip: 10
 # max_login_failures: 5
 # login_failure_window: 300
+# Seconds an address stays banned after too many failed logins (bans are
+# kept in memory: a restart lifts them).
+# ban_time: 900
 # login_timeout: 60
 # Uploads must leave this many megabytes free on the files disk.
 # min_free_space_mb: 1024

@@ -34,7 +34,7 @@ The program offers two methods of storing server related data (accounts, news, e
 
 Connections whose client vanished without closing them (network drop, sleep, NAT timeout) are detected with TCP keepalive and closed within about two minutes, instead of the user staying listed for 15 minutes or more; see the **"TCP\_KEEPALIVE\_\*"** and **"TCP\_USER\_TIMEOUT"** settings.
 
-Abuse limits: connections that don't log in within **"LOGIN\_TIMEOUT"** seconds (60) are closed, an address may hold at most **"MAX\_CONNECTIONS\_PER\_IP"** connections (10), and an address that fails to log in **"MAX\_LOGIN\_FAILURES"** times (5) within **"LOGIN\_FAILURE\_WINDOW"** seconds is banned for **"BAN\_TIME"**. At most **"MAX\_CONNECTIONS\_TOTAL"** connections (1000) are accepted at once in total. An address may open at most **"MAX\_CONNECTS\_PER\_MINUTE"** connections per minute (60) and attempt at most **"MAX\_LOGINS\_PER\_MINUTE"** logins per minute (20), and a user may run at most **"MAX\_COMMANDS\_PER\_10S"** server-side scripts or `/find` searches per 10 seconds (5). Hotline transactions larger than **"MAX\_PACKET\_SIZE"** (256 KB, or 16 KB before logging in) and IRC lines longer than **"MAX\_IRC\_LINE"** close the connection. Uploads are refused if they would leave less than **"MIN\_FREE\_SPACE\_MB"** megabytes (1024) free on the disk holding **"FILE\_ROOT"**. Symbolic links inside **"FILE\_ROOT"** that lead outside it are refused unless **"ALLOW\_LINKS\_OUTSIDE\_FILE\_ROOT"** is set. These limits rely on phxd seeing each client's real address (it is logged as "Client connected: <address>"). Addresses listed in **"SHARED\_ADDRESSES"** stand for many clients, so per-address limits and bans are not applied to them; by default this is the host's (or container's) default gateway, which is where Docker's proxy makes **IPv6** clients appear to come from when the container has no IPv6 address: phxd logs a warning when that happens. To give phxd the real IPv6 addresses, run the container on an IPv6-enabled Docker network (`docker network create --ipv6 phxdnet`, then `--network phxdnet`), or publish the ports on IPv4 only (`-p 0.0.0.0:5500:5500 ...`). If all clients come through another proxy, add its address to **"shared\_addresses"**.
+Abuse limits: connections that don't log in within **"LOGIN\_TIMEOUT"** seconds (60) are closed, an address may hold at most **"MAX\_CONNECTIONS\_PER\_IP"** connections (10), and an address that fails to log in **"MAX\_LOGIN\_FAILURES"** times (5) within **"LOGIN\_FAILURE\_WINDOW"** seconds is banned for **"BAN\_TIME"** seconds (900, i.e. 15 minutes). Bans expire on their own and are kept in memory only, so restarting **phxd** also lifts them. At most **"MAX\_CONNECTIONS\_TOTAL"** connections (1000) are accepted at once in total. An address may open at most **"MAX\_CONNECTS\_PER\_MINUTE"** connections per minute (60) and attempt at most **"MAX\_LOGINS\_PER\_MINUTE"** logins per minute (20), and a user may run at most **"MAX\_COMMANDS\_PER\_10S"** server-side scripts or `/find` searches per 10 seconds (5). Hotline transactions larger than **"MAX\_PACKET\_SIZE"** (256 KB, or 16 KB before logging in) and IRC lines longer than **"MAX\_IRC\_LINE"** close the connection. Uploads are refused if they would leave less than **"MIN\_FREE\_SPACE\_MB"** megabytes (1024) free on the disk holding **"FILE\_ROOT"**. Symbolic links inside **"FILE\_ROOT"** that lead outside it are refused unless **"ALLOW\_LINKS\_OUTSIDE\_FILE\_ROOT"** is set. These limits rely on phxd seeing each client's real address (it is logged as "Client connected: <address>"). Addresses listed in **"SHARED\_ADDRESSES"** stand for many clients, so per-address limits and bans are not applied to them; by default this is the host's (or container's) default gateway, which is where Docker's proxy makes **IPv6** clients appear to come from when the container has no IPv6 address: phxd logs a warning when that happens. To give phxd the real IPv6 addresses, run the container on an IPv6-enabled Docker network (`docker network create --ipv6 phxdnet`, then `--network phxdnet`), or publish the ports on IPv4 only (`-p 0.0.0.0:5500:5500 ...`). If all clients come through another proxy, add its address to **"shared\_addresses"**.
 
 The **"SERVER\_NAME"** and **"SERVER\_DESCRIPTION"** attributes will be used to advertise the server to Hotline tracker servers.
 By default, the **phxd** instance will not be listed on any trackers. This can be changed with the **"TRACKER\_LIST"** setting, a list of tracker hostnames (or IP addresses) and ports. The Hotline server default port for advertising servers is **5499**, this differs to the port used by clients to list servers. The following configuration will get your server listed on the (currently) most active Hotline trackers running:
@@ -144,6 +144,43 @@ docker run -d --name phxd \
 
 Once running, the server's log is available with `docker logs phxd` (add `-f` to follow it).
 
+#### With Docker Compose
+The same container described in a `compose.yaml` file, kept next to `phxd.yaml` and the `files` directory (the TLS lines are only needed for [TLS](#tls-encrypted-connections)):
+```yaml
+name: phxd
+services:
+  phxd:
+    image: phxd:latest
+    container_name: phxd
+    restart: unless-stopped
+    # Only the entrypoint uses these three, to hand over the data
+    # directories and switch to phxd's unprivileged user.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    ports:
+      - "5500:5500"   # Hotline
+      - "5501:5501"   # Hotline file transfers
+      - "6667:5500"   # IRC
+      - "5600:5600"   # Hotline over TLS
+      - "5601:5601"   # Hotline file transfers over TLS
+      - "6697:6697"   # IRC over TLS
+    volumes:
+      - phxdvol:/app/textdb                    # accounts, news, logs
+      - ./phxd.yaml:/app/phxd.yaml:ro          # configuration
+      - ./files:/app/files                     # shared files
+      - /etc/letsencrypt:/etc/letsencrypt:ro   # TLS certificate
+volumes:
+  phxdvol:
+    external: true
+```
+Start it (or apply changes to this file or a newly built image) with `docker compose up -d`, and follow the log with `docker compose logs -f`. The same notes as for `docker run` above apply.
+
 ### TLS (encrypted connections)
 **phxd** can accept encrypted connections on separate ports, using one certificate for all of them:
 * **Hotline over TLS** on **"hotline\_tls\_port"**, by convention **5600** (as used by Mobius and the [mierau/hotline](https://github.com/mierau/hotline) client's "secure connection"), with encrypted file transfers on the port after it (**5601**). The TLS port is advertised to trackers, so clients that support it can find it in the server list.
@@ -171,6 +208,7 @@ Edit `phxd.yaml` and restart the container, as the configuration is only read on
 ```
 docker restart phxd
 ```
+(or `docker compose restart` with Docker Compose).
 If the file has an error, **phxd** exits with a message explaining it, visible with `docker logs phxd`.
 
 Rebuilding the image is only needed to update **phxd** itself. Since all of **phxd**'s user data is stored in the Docker Volume and the files directory, and the configuration in `phxd.yaml`, it is safe to destroy the container, rebuild the image and run a new container with the same options: the server will restart in the same state and with the same logs.
