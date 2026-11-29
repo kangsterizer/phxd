@@ -977,6 +977,10 @@ DATA_VERSION =		0x00A0
 # classic 1.9 client appears to require the field to consider the LOGIN
 # response complete and unblock the agreement-loading task.
 DATA_BANNERID =		0x00A1
+# In HTLS_HDR_SHOW_AGREEMENT, instead of the text: 1 = no agreement to show
+# (the user has PRIV_NO_AGREEMENT). 154 as in the original field list and
+# the mierau/hotline client; 152 (which Mobius uses) is the banner type.
+DATA_NOAGREEMENT =	0x009A
 DATA_SERVERNAME =	0x00A2
 DATA_FILE =		0x00C8
 DATA_FILENAME =		0x00C9

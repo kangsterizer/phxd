@@ -1811,3 +1811,48 @@ def test_interrupted_upload_with_data_is_kept_for_resuming(irc_server, tmp_path)
     irc_server.clock.advance(31)
     assert (root / "big.bin.hpf").exists()
     assert irc_server.server.fileserver.partialOwners
+
+
+# ---------------------------------------------------------------------------
+# Connection agreement
+# ---------------------------------------------------------------------------
+
+
+def _agreement_packet(client):
+    from shared.HLProtocol import HLPacket, HTLS_HDR_SHOW_AGREEMENT
+
+    data = client.transport.data
+    pos = 8 if data.startswith(b"TRTP") else 0  # the handshake reply
+    while pos + 20 <= len(data):
+        packet = HLPacket()
+        size = packet.parse(data[pos:])
+        if size <= 0:
+            break
+        if packet.type == HTLS_HDR_SHOW_AGREEMENT:
+            return packet
+        pos += size
+    return None
+
+
+def test_no_agreement_privilege_skips_the_agreement_text(irc_server):
+    from shared.HLProtocol import DATA_NOAGREEMENT, PRIV_NO_AGREEMENT
+
+    database = irc_server.server.database
+    account = database.loadAccount("tester")
+    account.privs = int(account.privs) | PRIV_NO_AGREEMENT
+    database.saveAccount(account)
+
+    member = irc_server.hotline_client()
+    member.login("tester", "s3cret", "bob")
+    packet = _agreement_packet(member)
+    # Still sent (clients wait for it), with field 154 and no text.
+    assert packet is not None
+    assert packet.getNumber(DATA_NOAGREEMENT) == 1
+    assert packet.getBinary(DATA_STRING) is None
+
+    guest = irc_server.hotline_client()
+    guest.login("guest", "", "eve")
+    packet = _agreement_packet(guest)
+    assert packet.getNumber(DATA_NOAGREEMENT) is None
+    # The text field (empty here: the test server has no agreement file).
+    assert any(obj.type == DATA_STRING for obj in packet.objs)
