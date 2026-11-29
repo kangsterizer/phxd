@@ -3,44 +3,37 @@ from shared.HLProtocol import *
 from shared.HLTypes import HLException
 
 def handle( server , user , arg , ref):
-    if not user.hasPriv( PRIV_MODIFY_USERS ):
+    # Changing someone else's nick/icon/status is a moderator action.
+    if not user.hasPriv( PRIV_KICK_USERS ):
         raise HLException( "You are not allowed to use /0wn." )
     chat = HLPacket( HTLS_HDR_CHAT)
     try:
-        parts = arg.split()
-        uid = int(parts[0])
-        var = parts[1]
-        val = parts[2]
-    except ( IndexError , ValueError ):
+        uid = int(arg.split()[0])
+        var = arg.split()[1]
+        val = arg.split()[2]
+        if var in ( "color" , "icon" ):
+            val = int( val ) & 0xFFFF
+    except:
         chat.addString( DATA_STRING , "\rUsage: /0wn uid variable value (and not var=value)" )
         server.sendPacket( user.uid , chat )
         return
 
-    # NOTE: previously called ``packet.getNumber(...)`` here, but ``packet``
-    # was undefined at this point (it's created several lines below). The
-    # caller already gives us ``uid`` directly — use it.
     tuser = server.getUser( uid )
-    if tuser is None:
+    if ( tuser is None ) or ( not tuser.isLoggedIn() ) or ( not tuser.local ):
         chat.addString( DATA_STRING , "\rSorry, this user does not exists." )
         server.sendPacket( user.uid , chat )
         return
-
-    try:
-        if ( var == "color" ):
-            tuser.status = int(val)
-        elif ( var == "name" ):
-            tuser.nick = val
-        elif ( var == "icon" ):
-            tuser.icon = int(val)
-        else:
-            chat.addString( DATA_STRING , "\rUsage: /0wn uid variable value (color|name|icon)" )
-            server.sendPacket( user.uid , chat )
-            return
-    except ValueError:
-        chat.addString( DATA_STRING , "\rInvalid value for %s." % var )
+    if tuser.account.login != user.account.login and tuser.hasPriv( PRIV_KICK_PROTECT ):
+        chat.addString( DATA_STRING , "\rSorry, %s cannot be 0wned." % tuser.nick )
         server.sendPacket( user.uid , chat )
         return
 
     chat.addString( DATA_STRING , "\r0wning %s, %s=%s" % (uid, var, val) )
     server.sendPacket( user.uid, chat )
+    if ( var == "color" ):
+        tuser.status = ( val & ~STATUS_ADMIN ) | ( tuser.status & STATUS_ADMIN )
+    elif ( var == "name" ):
+        tuser.nick = cleanNick( val )
+    elif ( var == "icon" ):
+        tuser.icon = val
     server.dispatchPacket( tuser.uid , HLPacket(HTLC_HDR_USER_CHANGE) )

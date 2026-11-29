@@ -1,61 +1,64 @@
 import os
 import re
-import shlex
 import subprocess
 
-_SAFE_CMD_RE = re.compile( r'^[A-Za-z0-9_-]+$' )
+# Server-side scripts live here; only files directly inside it can run.
+EXEC_DIR = os.path.join( os.path.dirname( os.path.dirname( os.path.abspath( __file__ ) ) ) , "support" , "exec" )
+# Script names: letters, digits, "-" and "_" only, so a name can never
+# point outside EXEC_DIR.
+SCRIPT_NAME = re.compile( r'^[A-Za-z0-9_-]+$' )
+EXEC_TIMEOUT = 5
 
-def shell_exec(user, cmd, arg):
-    if not isinstance( cmd , str ) or not _SAFE_CMD_RE.fullmatch( cmd ):
+def findScript( cmd ):
+    """ Returns the path of the executable script named ``cmd`` in
+    EXEC_DIR, or None if there is no such script. """
+    if not SCRIPT_NAME.match( cmd or "" ):
         return None
-    exec_dir = os.path.realpath( os.path.join( "." , "support" , "exec" ) )
-    script_path = os.path.realpath( os.path.join( exec_dir , cmd ) )
-    if os.path.dirname( script_path ) != exec_dir or not os.path.isfile( script_path ) or not os.access( script_path , os.X_OK ):
-        return None
+    path = os.path.join( EXEC_DIR , cmd )
+    if os.path.isfile( path ) and os.access( path , os.X_OK ):
+        return path
+    return None
 
-    try:
-        argv = shlex.split( arg ) if arg else []
-    except ValueError:
-        return None
+def shell_exec( user , cmd , arg ):
+    """ Runs the server-side script ``cmd`` from support/exec with ``arg``
+    split into words as its arguments, and returns its output, or None if
+    there is no such script or it failed.
 
+    The script is run directly, never through a shell, so nothing in
+    ``arg`` is interpreted. User details are passed in its environment. """
+    path = findScript( cmd )
+    if path is None:
+        return None
     nick = user.nick
     if isinstance( nick , (bytes , bytearray) ):
         nick = nick.decode( 'mac-roman' )
-    proto = "IRC" if user.isIRC else "Hotline"
-
-    def _clean( val ):
-        return str( val ).replace( '\x00' , '' )
-
-    env = os.environ.copy()
-    env['_LOGIN'] = _clean( user.account.login if user.account else '' )
-    env['_UID'] = _clean( user.uid )
-    env['_IP'] = _clean( user.ip )
-    env['_ICON'] = _clean( user.icon )
-    env['_COLOR'] = _clean( user.status )
-    env['_NICK'] = _clean( nick )
-    env['_NAME'] = _clean( user.account.name if user.account else '' )
-    env['_PRIVS'] = _clean( user.account.privs if user.account else 0 )
-    env['_FROOT'] = _clean( user.account.fileRoot if user.account else '' )
-    env['_PROTO'] = proto
-
+    env = {
+        "PATH": os.environ.get( "PATH" , "/usr/bin:/bin" ),
+        "_LOGIN": user.account.login,
+        "_UID": str( user.uid ),
+        "_IP": user.ip,
+        "_ICON": str( user.icon ),
+        "_COLOR": str( user.status ),
+        "_NICK": nick,
+        "_NAME": user.account.name,
+        "_PRIVS": str( user.account.privs ),
+        "_FROOT": user.account.fileRoot,
+        "_PROTO": "IRC" if user.isIRC else "Hotline",
+    }
+    # Environment values can't contain NUL bytes.
+    env = { k: str( v ).replace( "\0" , "" ) for k , v in env.items() }
     try:
         proc = subprocess.run(
-            [script_path] + argv,
-            shell=False,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=5,
+            [ path ] + ( arg or "" ).split(),
+            cwd = os.path.dirname( EXEC_DIR ),
+            env = env,
+            stdin = subprocess.DEVNULL,
+            stdout = subprocess.PIPE,
+            stderr = subprocess.PIPE,
+            timeout = EXEC_TIMEOUT,
         )
-    except ( OSError , subprocess.TimeoutExpired ):
+    except ( OSError , ValueError , subprocess.TimeoutExpired ):
         return None
-
-    if proc.returncode != 0 or proc.stderr:
+    if proc.stderr or proc.returncode != 0:
         return None
     return proc.stdout.decode( 'utf-8' , errors = 'replace' )
-
-#from twisted.internet import utils
-
-#def shell_exec ( user, cmd, arg ):
-#   return utils.getProcessOuput(cmd, arg)

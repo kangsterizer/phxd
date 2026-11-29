@@ -3,12 +3,11 @@ from shared.HLProtocol import *
 def handle( server , user , arg , ref ):
     if len( arg ) > 0:
         try:
-            val = int( arg )
+            value = int( arg ) & 0xFFFF
         except ValueError:
             return
-        val = max( 0 , min( 0xFFFF , val ) )
-        if not user.hasPriv( PRIV_KICK_USERS ):
-            val &= ~STATUS_ADMIN
-        if user.status != val:
-            user.status = val
+        # The admin flag is not the user's to set or clear.
+        status = ( value & ~STATUS_ADMIN ) | ( user.status & STATUS_ADMIN )
+        if user.status != status:
+            user.status = status
             server.dispatchPacket( user.uid, HLPacket(HTLC_HDR_USER_CHANGE) )

@@ -6,12 +6,11 @@ from server.handlers.NewsHandler import *
 def handle( server , user , arg , ref ):
     if not user.hasPriv( PRIV_READ_NEWS ):
         raise HLException( "You are not allowed to read the news." )
-    if len( arg ) > 0:
-        try:
-            limit = max( 0 , int( arg ) )
-        except ValueError:
-            limit = 100
-    else:
+    try:
+        limit = int( arg ) if len( arg ) > 0 else 100
+    except ValueError:
+        limit = 100
+    if limit < 1:
         limit = 100
     
     news = ""

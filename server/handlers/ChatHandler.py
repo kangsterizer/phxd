@@ -3,41 +3,61 @@ from shared.HLProtocol import *
 from shared.HLTypes import *
 from shared.HLUtils import *
 from config import *
-import os , re , time
+import importlib , os , re , time
 
-_SAFE_CMD_RE = re.compile( r'^[A-Za-z0-9_-]+$' )
+# Chat command names map to modules in server/handlers/commands.
+COMMAND_NAME = re.compile( r'^[A-Za-z0-9_]+$' )
 
 def installHandler( server ):
     server.registerPacketHandler( ChatHandler() )
+
+def tooFast( server , user , ref ):
+    """ Tells ``user`` they are running commands too quickly. """
+    chat = HLPacket( HTLS_HDR_CHAT )
+    chat.addString( DATA_STRING , "\r > Too many commands, please wait a few seconds." )
+    if ref > 0:
+        chat.addInt32( DATA_CHATID , ref )
+    server.sendPacket( user.uid , chat )
 
 def dispatchCommand( server , user , line , ref ):
     """ Dispatch a line of chat to the appropriate chat command handler. """
     if ( line[0] == '/' ) or ( line[0] == '\\' ) or ( user.isIRC and line[0] == '!' ):
         parts = line.split( None , 1 )
         cmd = parts[0][1:]
-        if not _SAFE_CMD_RE.fullmatch( cmd ):
-            return False
         args = ""
         if len( parts ) > 1:
             args = parts[1]
+        if not COMMAND_NAME.match( cmd ):
+            return False
         try:
-            mod = __import__( "server.handlers.commands.%s" % cmd , None , None , "server.handlers.commands" )
+            mod = importlib.import_module( "server.handlers.commands.%s" % cmd )
+        except ImportError:
+            mod = None
+        if mod is not None:
             handler = getattr( mod , "handle" )
             handler( server , user , args , ref )
             return True
-        except ImportError:
-            #Default handler is server exec kang
-            ret = shell_exec( user, cmd, args )
-            if( ret == None ):
-                return False
-            chat = HLPacket( HTLS_HDR_CHAT )
-            chat.addString( DATA_STRING, ret )
-            server.sendPacket( user.uid, chat )
+        # Otherwise, a server-side script from support/exec, if there is
+        # one with that name.
+        if findScript( cmd ) is None:
+            return False
+        if not server.allowRate( "command" , user.uid , MAX_COMMANDS_PER_10S , 10 ):
+            tooFast( server , user , ref )
             return True
+        ret = shell_exec( user , cmd , args )
+        if ret == None:
+            return False
+        chat = HLPacket( HTLS_HDR_CHAT )
+        chat.addString( DATA_STRING , ret )
+        server.sendPacket( user.uid , chat )
+        return True
     return False
 
 def logChat( chat , user ):
     if not os.path.exists( LOG_DIR ):
+        return
+    if not hasFreeSpace( LOG_DIR , len( chat ) + 256 ):
+        # Don't let chat fill the disk.
         return
     timestamp = time.localtime()
     fname = "%04d-%02d-%02d.txt" % ( timestamp[0] , timestamp[1] , timestamp[2] )
@@ -88,14 +108,23 @@ class ChatHandler( HLPacketHandler ):
         opt = packet.getNumber( DATA_OPTION , 0 )
         ref = packet.getNumber( DATA_CHATID , 0 )
         pchat = server.getChat( ref )
+        if ( pchat != None ) and not pchat.hasUser( user ):
+            raise HLException( "You are not in this chat." )
+        if pchat == None:
+            # Not a private chat: public chat (and replies to commands
+            # mustn't echo back an arbitrary number as the chat ID).
+            ref = 0
         
         if user.hasPriv( PRIV_SEND_CHAT ) and ( len( str ) > 0 ):
-            if ref > 0 and ( pchat is None or not pchat.hasUser( user ) ):
-                raise HLException( "You are not in this chat." )
             str = str.replace( "\n" , "\r" )
-            lines = str.split( "\r" )
+            lines = [ l for l in str.split( "\r" ) if l ]
+            if MAX_CHAT_LINES > 0:
+                lines = lines[:MAX_CHAT_LINES]
             format = ( CHAT_FORMAT , EMOTE_FORMAT )[( opt > 0 )]
             for lineStr in lines:
+                if not server.allowRate( "chat" , user.uid , MAX_CHAT_LINES_PER_10S , 10 ):
+                    # Flooding: drop the rest of this message.
+                    break
                 line = lineStr[:MAX_CHAT_LEN]
                 if ( len( line ) > 0 ) and ( not dispatchCommand( server , user , line , ref ) ):
                     f_str = format % ( user.nick , line )
@@ -120,6 +149,8 @@ class ChatHandler( HLPacketHandler ):
         
         if not user.hasPriv( PRIV_CREATE_CHATS ):
             raise HLException("You cannot create private chats.")
+        if not server.allowRate( "chatcreate" , user.uid , 10 , 60 ):
+            raise HLException("Please wait a minute before creating more private chats.")
         
         # First, create the new chat, adding the user.
         chat = server.createChat()
@@ -243,7 +274,7 @@ class ChatHandler( HLPacketHandler ):
         ref = packet.getNumber( DATA_CHATID , 0 )
         sub = packet.getString( DATA_SUBJECT , "" )
         chat = server.getChat( ref )
-        if chat == None or not chat.hasUser( user ):
+        if ( chat == None ) or not chat.hasUser( user ):
             raise HLException( "You are not in this chat." )
         subject = HLPacket( HTLS_HDR_CHAT_SUBJECT )
         subject.addInt32( DATA_CHATID , ref )
