@@ -107,10 +107,17 @@ class HLServerLinker( Factory ):
     def __init__( self, server ):
         self.server = server
         self.links = []
+        # Linked servers are trusted completely (they can add users and send
+        # any packet to any local user) and there is no authentication, so
+        # only listen when linking is explicitly enabled.
         if ENABLE_SERVER_LINKING:
             reactor.listenTCP( LINK_PORT, self )
     
     def buildProtocol( self, addr ):
+        if addr.host not in LINK_ALLOWED_HOSTS:
+            # Returning None makes Twisted close the connection at once.
+            print("refused link connection from %s (not in link_allowed_hosts)" % addr.host)
+            return None
         print("got link connection from %s" % addr.host)
         return LinkConnection( self )
     

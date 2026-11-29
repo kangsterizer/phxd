@@ -27,7 +27,10 @@ def buildServerContext( certPath , keyPath ):
     try:
         context = SSL.Context( SSL.TLS_SERVER_METHOD )
         context.set_min_proto_version( SSL.TLS1_2_VERSION )
-        context.set_options( SSL.OP_NO_COMPRESSION | SSL.OP_CIPHER_SERVER_PREFERENCE )
+        # No TLS 1.2 renegotiation: a client could otherwise make the
+        # server redo expensive handshakes over and over on one connection.
+        context.set_options( SSL.OP_NO_COMPRESSION | SSL.OP_CIPHER_SERVER_PREFERENCE
+                             | getattr( SSL , "OP_NO_RENEGOTIATION" , 0x40000000 ) )
         context.use_certificate_chain_file( certPath )
         context.use_privatekey_file( keyPath )
         context.check_privatekey()
@@ -119,12 +122,15 @@ class GracefulCloseMixin:
     ``connectionClosed`` from their ``connectionLost``. """
 
     _closeTimer = None
-    _closing = False
     _connectionGone = False
+    # Set once the connection is being closed: no more input is processed
+    # (anything the peer sent after that, or that was already buffered,
+    # is ignored).
+    closing = False
 
     def closeConnection( self ):
         from twisted.internet import reactor
-        self._closing = True
+        self.closing = True
         self.transport.loseConnection()
         if self._closeTimer is None and not self._connectionGone:
             self._closeTimer = reactor.callLater( CLOSE_TIMEOUT , self._abortIfStillOpen )
@@ -135,7 +141,7 @@ class GracefulCloseMixin:
             self.transport.abortConnection()
 
     def connectionClosed( self ):
-        self._closing = True
+        self.closing = True
         self._connectionGone = True
         if self._closeTimer is not None and self._closeTimer.active():
             self._closeTimer.cancel()

@@ -40,3 +40,18 @@ log_level: INFO
 # tls_key: /etc/letsencrypt/live/chat.example.org/privkey.pem
 # hotline_tls_port: 5600
 # irc_tls_port: 6697
+
+# Abuse limits (0 disables the per-address ones). They assume phxd sees each
+# client's real address; behind a proxy that hides it, set the first two to 0.
+# max_connections_per_ip: 10
+# max_login_failures: 5
+# login_failure_window: 300
+# login_timeout: 60
+# Uploads must leave this many megabytes free on the files disk.
+# min_free_space_mb: 1024
+
+# Optional services without authentication; keep them private.
+# enable_xmlrpc: false
+# xmlrpc_interface: 127.0.0.1      # "0.0.0.0" listens everywhere
+# enable_server_linking: false
+# link_allowed_hosts: [127.0.0.1, "::1"]
