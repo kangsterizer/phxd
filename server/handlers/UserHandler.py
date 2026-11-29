@@ -3,9 +3,11 @@ from shared.HLProtocol import *
 from shared.HLUtils import *
 from shared.HLTypes import *
 from config import *
-from hashlib import md5
-import hmac
+from shared.HLPassword import hashPassword , needsUpgrade , verifyPassword
 import time
+
+# Checked against when an account doesn't exist (see handleLogin).
+DUMMY_HASH = hashPassword( "phxd-no-such-account" )
 
 def installHandler( server ):
     server.registerPacketHandler( UserHandler() )
@@ -91,6 +93,8 @@ class UserHandler( HLPacketHandler ):
 
         if reason != None:
             raise HLException( "You are banned: %s" % reason , True)
+        if ( not server.isShared( user.ip ) ) and not server.allowRate( "login" , user.ip , MAX_LOGINS_PER_MINUTE , 60 ):
+            raise HLException( "Too many logins from your address, please try again in a minute." , True)
 
         user.account = server.database.loadAccount( login )
         if user.account == None and user.isIRC:
@@ -102,22 +106,38 @@ class UserHandler( HLPacketHandler ):
                 login = storedLogin
                 user.account = server.database.loadAccount( login )
         if user.account == None:
-            server.log.info( "Login failed: account %r not found" , login )
-            raise HLException( "Login is incorrect." , True)
+            # Take as long as checking a real password, so response times
+            # don't reveal which accounts exist either.
+            verifyPassword( DUMMY_HASH , password )
+            server.log.info( "Login failed: account %r not found (ip=%s)" , login[:64] , user.ip )
+            server.recordLoginFailure( user.ip )
+            # Same message as a wrong password, so that failed logins
+            # don't reveal which accounts exist.
+            raise HLException( "Login or password is incorrect." , True)
         # ``HLEncode`` always returns ``bytes`` (the on-the-wire form)
         # post-port, so feed those directly to md5.
         password_for_hash = password if isinstance( password , (bytes , bytearray) ) else password.encode( 'mac-roman' )
-        if not hmac.compare_digest( user.account.password , md5( password_for_hash ).hexdigest() ):
+        if not verifyPassword( user.account.password , password_for_hash ):
             # IRC logins carry no nick; keep the one the user already has.
             nick_raw = packet.getString( DATA_NICK , user.nick or "unnamed" )
-            if isinstance( nick_raw , (bytes , bytearray) ):
-                nick_raw = nick_raw.decode( 'mac-roman' )
-            user.nick = nick_raw
+            user.nick = cleanNick( nick_raw )[:MAX_NICK_LEN]
 
             server.logEvent( LOG_TYPE_LOGIN , "Login failure" , user )
-            server.log.info( "Login failed: bad password for %r" , login )
+            server.log.info( "Login failed: bad password for %r (ip=%s)" , login[:64] , user.ip )
+            server.recordLoginFailure( user.ip )
+            # The account was loaded for this attempt only; a failed login
+            # must not leave it (and its privileges) attached to the user.
             user.account = None
-            raise HLException( "Password is incorrect." , True)
+            raise HLException( "Login or password is incorrect." , True)
+        if needsUpgrade( user.account.password ):
+            # Replace the old unsalted MD5 hash now that we know the
+            # password. (Before fileRoot gets its default below, so the
+            # default isn't written into the account.)
+            user.account.password = hashPassword( password_for_hash )
+            try:
+                server.database.saveAccount( user.account )
+            except Exception:
+                server.log.exception( "Could not upgrade the password hash of %r" , login )
         if user.account.fileRoot == "":
             user.account.fileRoot = FILE_ROOT
         
@@ -195,7 +215,7 @@ class UserHandler( HLPacketHandler ):
             ( c , u ) = server.clients[user.uid]
             user.nick = user.nick.replace( " " , "_" )
 
-            c.transport.write(
+            c.send(
                 ( ":%s!~%s@localhost JOIN :#public\r\n" % (user.nick, user.nick) ).encode( 'mac-roman' )
             )
             userlist = server.getOrderedUserlist()
@@ -207,7 +227,7 @@ class UserHandler( HLPacketHandler ):
             data += ":"+IRC_SERVER_NAME+" 366 "+user.nick+" #public :End of /NAMES list.\r\n"
             data += "%s NOTICE %s :You are now identified for %s.\r\n" % ( NICKSERV_PREFIX , user.nick , login )
             data += "NOTICE * :*** You have been forced to join #public\r\n"
-            c.transport.write( data.encode( 'mac-roman' ) )
+            c.send( data.encode( 'mac-roman' ) )
         
         # show welcome msg, needs script support in exec/login !!!
         ret = ""
@@ -218,10 +238,19 @@ class UserHandler( HLPacketHandler ):
             server.sendPacket( user.uid , chat )
     
     def handleUserChange( self , server , user , packet ):
+        # Changes a client asks for (nick, icon) are broadcast to everyone:
+        # limit them. Internal ones (idle, away, account updates) carry
+        # neither field and aren't counted.
+        if ( packet.getString( DATA_NICK ) is not None or packet.getNumber( DATA_ICON ) is not None ) \
+                and not server.allowRate( "userchange" , user.uid , 10 , 10 ):
+            return
         oldnick = user.nick
-        user.nick = packet.getString( DATA_NICK , user.nick )
-        user.icon = packet.getNumber( DATA_ICON , user.icon )
-        user.color = packet.getNumber( DATA_COLOR , user.color )
+        user.nick = cleanNick( packet.getString( DATA_NICK , user.nick ) )
+        user.icon = packet.getNumber( DATA_ICON , user.icon ) & 0xFFFF
+        color = packet.getNumber( DATA_COLOR , user.color )
+        if ( color is not None ) and ( -1 <= color <= 0xFFFFFFFF ):
+            # Sent back to clients as 32 bits: ignore anything larger.
+            user.color = color
         
         # Limit nickname length.
         user.nick = user.nick[:MAX_NICK_LEN]
@@ -236,8 +265,7 @@ class UserHandler( HLPacketHandler ):
         # Users that aren't logged in yet (e.g. hit by the idle check) have
         # no account, so leave their nickname alone.
         if not user.hasPriv( PRIV_USE_ANY_NAME ) and user.account is not None:
-            user.nick = user.account.name
-        user.nick = ( user.nick or "" ).replace( "\r" , "" ).replace( "\n" , "" ).replace( "\x00" , "" )[:MAX_NICK_LEN]
+            user.nick = cleanNick( user.account.name )
         
         change = HLPacket( HTLS_HDR_USER_CHANGE )
         change.addNumber( DATA_UID , user.uid )

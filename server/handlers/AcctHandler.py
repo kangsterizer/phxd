@@ -3,7 +3,7 @@ from shared.HLProtocol import *
 from shared.HLTypes import *
 from config import *
 from struct import pack , unpack
-from hashlib import md5
+from shared.HLPassword import hashPassword
 
 
 def _flatten_subfield( tag , data ):
@@ -50,10 +50,27 @@ def _to_str( s ):
         return s.decode( 'mac-roman' )
     return s
 
-def _validate_account_field( value , label ):
-    """ Reject tab/newline/NUL characters that would corrupt tab-delimited DB rows. """
-    if any( ch in value for ch in ( "\t" , "\r" , "\n" , "\x00" ) ):
-        raise HLException( "Invalid %s." % label )
+def _checkAccountText( *values ):
+    """ Logins and names are stored in a tab-separated text file, one
+    account per line: tabs, newlines and other control characters in them
+    would corrupt it (or forge extra accounts). """
+    for value in values:
+        if value and CONTROL_CHARS.search( _to_str( value ) ):
+            raise HLException( "Logins and names cannot contain control characters." )
+        if value and len( _to_str( value ) ) > 64:
+            # Also the size of the MySQL columns.
+            raise HLException( "Logins and names are limited to 64 characters." )
+
+def _checkPrivs( user , privs , target = None ):
+    """ Account managers can't hand out privileges they don't have
+    themselves, nor change or delete an account that has some (e.g. reset
+    the admin's password); otherwise any delegated account manager could
+    make themselves administrator. """
+    own = int( user.account.privs or 0 )
+    if privs and ( int( privs ) & ~own ):
+        raise HLException( "You cannot grant privileges you don't have." )
+    if ( target is not None ) and ( int( target.privs or 0 ) & ~own ):
+        raise HLException( "You cannot change an account that has privileges you don't have." )
 
 def installHandler( server ):
     server.registerPacketHandler( AcctHandler() )
@@ -84,6 +101,9 @@ class AcctHandler( HLPacketHandler ):
         
         reply = HLPacket( HTLS_HDR_TASK , packet.seq )
         reply.addString( DATA_LOGIN , HLEncode( acct.login ) )
+        # Never send the stored hash (an account manager could crack the
+        # administrator's offline): only whether a password is set. A
+        # client that sends the placeholder back keeps the password.
         reply.addBinary( DATA_PASSWORD , b"\x00" if acct.password else b"" )
         reply.addString( DATA_NICK , acct.name )
         reply.addInt64( DATA_PRIVS , acct.privs )
@@ -98,16 +118,17 @@ class AcctHandler( HLPacketHandler ):
         acct = server.database.loadAccount( login )
         if not user.hasPriv( PRIV_MODIFY_USERS ):
             raise HLException("You cannot modify accounts.")
-        _validate_account_field( name , "name" )
         if acct == None:
             raise HLException("Invalid account.")
+        _checkAccountText( name )
+        _checkPrivs( user , privs , acct )
         
         acct.name = name
         acct.privs = privs
         # The "no change" sentinel is a single 0xFF byte (HLEncode of "")
         # — match it as bytes since ``HLEncode`` returns ``bytes`` now.
         if passwd != b"\xFF" and passwd != "\xFF":
-            acct.password = md5( _to_bytes( passwd ) ).hexdigest()
+            acct.password = hashPassword( _to_bytes( passwd ) )
         server.database.saveAccount( acct )
         server.sendPacket( user.uid , HLPacket( HTLS_HDR_TASK , packet.seq ) )
         server.updateAccounts( acct )
@@ -123,13 +144,13 @@ class AcctHandler( HLPacketHandler ):
             raise HLException("You cannot create accounts.")
         if not login:
             raise HLException("Invalid login.")
-        _validate_account_field( login , "login" )
-        _validate_account_field( name , "name" )
+        _checkAccountText( login , name )
+        _checkPrivs( user , privs )
         if server.database.loadAccount( login ) != None:
             raise HLException("Login already exists.")
         
         acct = HLAccount( login )
-        acct.password = md5( _to_bytes( passwd ) ).hexdigest()
+        acct.password = hashPassword( _to_bytes( passwd ) )
         acct.name = name
         acct.privs = privs
         
@@ -141,8 +162,12 @@ class AcctHandler( HLPacketHandler ):
         login = _to_str( HLDecode( packet.getBinary( DATA_LOGIN , b"" ) ) )
         if not user.hasPriv( PRIV_DELETE_USERS ):
             raise HLException("You cannot delete accounts.")
-        if server.database.deleteAccount( login ) < 1:
+        acct = server.database.loadAccount( login )
+        if acct != None:
+            _checkPrivs( user , 0 , acct )
+        if not server.database.deleteAccount( login ):
             raise HLException("Error deleting account.")
+        server.disconnectAccount( login )
         server.sendPacket( user.uid , HLPacket( HTLS_HDR_TASK , packet.seq ) )
         server.logEvent( LOG_TYPE_ACCOUNT , "Deleted account %s." % login , user )
 
@@ -207,9 +232,13 @@ class AcctHandler( HLPacketHandler ):
                 if not user.hasPriv( PRIV_DELETE_USERS ):
                     raise HLException( "You cannot delete accounts." )
                 login = _to_str( HLDecode( sub[DATA_STRING] ) )
+                target = server.database.loadAccount( login )
+                if target != None:
+                    _checkPrivs( user , 0 , target )
                 if not server.database.deleteAccount( login ):
                     server.log.warning( "delete failed for login %r" , login )
                 else:
+                    server.disconnectAccount( login )
                     server.logEvent( LOG_TYPE_ACCOUNT , "Deleted account %s." % login , user )
                 continue
 
@@ -224,8 +253,6 @@ class AcctHandler( HLPacketHandler ):
             if not target_login:
                 server.log.warning( "tranUpdateUser record had no login — skipping" )
                 continue
-            _validate_account_field( target_login , "login" )
-            _validate_account_field( new_login , "login" )
 
             existing = server.database.loadAccount( target_login )
 
@@ -233,28 +260,26 @@ class AcctHandler( HLPacketHandler ):
             name = sub.get( DATA_NICK , b"" )
             if isinstance( name , (bytes , bytearray) ):
                 name = name.decode( 'mac-roman' )
-            _validate_account_field( name , "name" )
             privs_bytes = sub.get( DATA_PRIVS , None )
             # DATA_PRIVS is 8 raw bytes from the v1.5+ editor — Mobius
             # access-bitmap layout. Stash as uint64 so it round-trips
             # through the existing int-based account schema unchanged.
             privs_int = unpack( "!Q" , privs_bytes )[0] if privs_bytes and len( privs_bytes ) == 8 else None
             password_field = sub.get( DATA_PASSWORD , None )
+            _checkAccountText( new_login , name )
 
             if existing is not None:
                 # Modify (or rename + modify).
                 if not user.hasPriv( PRIV_MODIFY_USERS ):
                     raise HLException( "You cannot modify accounts." )
+                _checkPrivs( user , privs_int , existing )
                 # Rename: remove old row and re-insert under the new login.
                 # We do this by mutating the in-memory record and
                 # round-tripping through delete + create when the login
                 # actually changed; otherwise just update in place.
                 rename = ( DATA_STRING in sub ) and ( target_login != new_login )
-                if rename:
-                    if not new_login:
-                        raise HLException( "Invalid login." )
-                    if server.database.loadAccount( new_login ) is not None:
-                        raise HLException( "Login already exists." )
+                if rename and not new_login:
+                    raise HLException( "Invalid login." )
 
                 existing.name = name or existing.name
                 if privs_int is not None:
@@ -265,17 +290,20 @@ class AcctHandler( HLPacketHandler ):
                 #   single 0x00  → keep existing
                 #   anything else → set new password (XOR-decoded first)
                 if password_field is None:
-                    existing.password = md5( b"" ).hexdigest()
+                    existing.password = hashPassword( b"" )
                 elif password_field != b"\x00":
                     new_pass = HLDecode( password_field )
-                    existing.password = md5( _to_bytes( new_pass ) ).hexdigest()
+                    existing.password = hashPassword( _to_bytes( new_pass ) )
 
                 if rename:
                     # The text DB keys on login — easiest correct path is
                     # delete-then-recreate. Preserve id by clearing it so
                     # saveAccount re-numbers (the classic 1.9 client
                     # doesn't display the internal id anyway).
+                    if server.database.loadAccount( new_login ) != None:
+                        raise HLException( "Login already exists." )
                     server.database.deleteAccount( target_login )
+                    server.disconnectAccount( target_login )
                     existing.login = new_login
                     existing.id = 0
                     server.database.saveAccount( existing )
@@ -288,6 +316,7 @@ class AcctHandler( HLPacketHandler ):
                 # Create.
                 if not user.hasPriv( PRIV_CREATE_USERS ):
                     raise HLException( "You cannot create accounts." )
+                _checkPrivs( user , privs_int )
                 if not new_login:
                     raise HLException( "Invalid login." )
                 acct = HLAccount( new_login )
@@ -297,10 +326,10 @@ class AcctHandler( HLPacketHandler ):
                 if password_field is None or password_field == b"\x00":
                     # No password set yet — store hash of empty string,
                     # matching Mobius's "create with empty password" path.
-                    acct.password = md5( b"" ).hexdigest()
+                    acct.password = hashPassword( b"" )
                 else:
                     new_pass = HLDecode( password_field )
-                    acct.password = md5( _to_bytes( new_pass ) ).hexdigest()
+                    acct.password = hashPassword( _to_bytes( new_pass ) )
                 server.database.saveAccount( acct )
                 server.logEvent( LOG_TYPE_ACCOUNT , "Created account %s." % new_login , user )
 
