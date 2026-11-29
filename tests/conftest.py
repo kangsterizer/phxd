@@ -10,9 +10,13 @@ integration tests).
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import random
 import sys
+
+# Isolate tests from any developer-local phxd.yaml in the repo root.
+os.environ.setdefault("PHXD_CONFIG", os.devnull)
 
 # Belt-and-braces: even if pytest.ini's ``pythonpath`` directive is absent
 # (older pytest, weird invocation), make absolute imports work.
@@ -70,6 +74,12 @@ class FakeDatabase:
             if a.login == login:
                 return a
         return None
+
+    def findLogin(self, login):
+        if isinstance(login, (bytes, bytearray)):
+            login = login.decode("mac-roman")
+        matches = [a.login for a in self.accounts if a.login.lower() == login.lower()]
+        return matches[0] if len(matches) == 1 else None
 
     def saveAccount(self, acct):
         for i, existing in enumerate(self.accounts):
