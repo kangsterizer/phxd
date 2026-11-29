@@ -240,7 +240,12 @@ To issue a **private message**, simply call `/msg <targetnick> message contents`
 | IRC | `!version` | Works in any IRC client. |
 | IRC | `//version` | Only in clients that send `//` as a chat line starting with `/` (e.g. HexChat, WeeChat). Other clients give `//` a meaning of their own (in mIRC it evaluates the line as a command). |
 
-`help` lists the available commands. The replies of `help`, `version` and `test` are only shown to the user who typed them. The `test` command, which shows your own account details, is not available to the guest account.
+`help` lists the available commands. The replies of `help`, `version`, `uptime`, `test`, `find` and `xfers` are only shown to the user who typed them.
+
+Who can use which command (all of them are typed in the chat, so they also need the Send Chat privilege):
+* everyone, guests included: `help`, `version`, and the chat commands `me` (emote), `away` and `color` (your own nick colour);
+* any account except **guest**: `uptime`, and `test` (shows your own account details);
+* accounts with the matching privilege: `find` (Download Files), `xfers` (Get User Info, as it shows everyone's transfers), `news` (Read News), `broadcast` (Broadcast) and `0wn` (Disconnect Users).
 
 # Caveats
 Not all standard IRC commands are supported, unsupported commands will be replied by **"421: Unknown command"**.

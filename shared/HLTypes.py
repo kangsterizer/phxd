@@ -83,6 +83,10 @@ class HLUser:
         """ Returns True if the user has successfully logged in. """
         return self.valid
     
+    def isGuest( self ):
+        """ Returns True if the user is logged in with the shared guest account. """
+        return ( self.account != None ) and ( str( self.account.login ).lower() == "guest" )
+
     def hasPriv( self , priv ):
         """ Returns True if the account associated with the user has the specified privilege. """
         return ( self.account != None ) and ( ( int( self.account.privs ) & priv ) > 0 )

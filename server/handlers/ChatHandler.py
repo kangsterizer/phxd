@@ -11,13 +11,18 @@ COMMAND_NAME = re.compile( r'^[A-Za-z0-9_]+$' )
 def installHandler( server ):
     server.registerPacketHandler( ChatHandler() )
 
-def tooFast( server , user , ref ):
-    """ Tells ``user`` they are running commands too quickly. """
+def chatReply( server , user , ref , text ):
+    """ Sends a command's reply ``text`` to ``user`` only, as chat (a chat
+    line reaches IRC users too, unlike an error). """
     chat = HLPacket( HTLS_HDR_CHAT )
-    chat.addString( DATA_STRING , "\r > Too many commands, please wait a few seconds." )
+    chat.addString( DATA_STRING , "\r > " + text )
     if ref > 0:
         chat.addInt32( DATA_CHATID , ref )
     server.sendPacket( user.uid , chat )
+
+def tooFast( server , user , ref ):
+    """ Tells ``user`` they are running commands too quickly. """
+    chatReply( server , user , ref , "Too many commands, please wait a few seconds." )
 
 def dispatchCommand( server , user , line , ref ):
     """ Dispatch a line of chat to the appropriate chat command handler. """

@@ -135,6 +135,29 @@ class TestServerScripts:
         assert "login: tester" in member
         assert "fileroot" not in member
 
+    def test_command_access_for_guests(self, irc_server):
+        # Guests: /version and /help yes; /uptime no; /find and /xfers only
+        # with the matching privilege (the test guest has neither).
+        guest = irc_server.hotline_client()
+        guest.login("guest", "", "eve")
+        member = irc_server.hotline_client()
+        member.login("tester", "s3cret", "bob")
+
+        def run(client, line):
+            start = len(client.transport.data)
+            client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, line)])
+            return client.transport.data[start:]
+
+        assert b"python hxd" in run(guest, "/version")
+        assert b"Server-side scripts" in run(guest, "/help")
+        assert b"not available to guests" in run(guest, "/uptime")
+        assert b"Uptime" not in run(guest, "/uptime")
+        assert b"Uptime" in run(member, "/uptime")
+        assert b"not allowed to search files" in run(guest, "/find x")
+        member.user.account.privs |= PRIV_DOWNLOAD_FILES
+        assert b"search results" in run(member, "/find x")
+        assert b"File transfers" not in run(guest, "/xfers")
+
     def test_user_chat_reaches_irc_without_nick_prefix(self, irc_server):
         watcher = irc_server.irc_client()
         watcher.register("watcher")
@@ -945,6 +968,7 @@ def test_find_is_bounded(irc_server, tmp_path, monkeypatch):
         acct.fileRoot = str(root)
     client = irc_server.hotline_client()
     client.login("guest", "", "alice")
+    client.user.account.privs |= PRIV_DOWNLOAD_FILES  # /find needs it
     client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "/find match")])
     out = client.transport.data
     assert out.count(b"- /match") <= 10
@@ -1015,6 +1039,7 @@ def test_find_skips_hidden_files(irc_server, tmp_path):
         acct.fileRoot = str(root)
     client = irc_server.hotline_client()
     client.login("guest", "", "alice")
+    client.user.account.privs |= PRIV_DOWNLOAD_FILES  # /find needs it
     client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "/find match")])
     assert b"visible-match" in client.transport.data
     assert b"secret" not in client.transport.data
@@ -1712,7 +1737,7 @@ def test_out_of_range_colour_is_ignored(irc_server):
 
 def test_unknown_chat_id_is_public_chat(irc_server):
     client = irc_server.hotline_client()
-    client.login("guest", "", "alice")
+    client.login("tester", "s3cret", "alice")
     client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "/uptime"), (DATA_CHATID, struct.pack("!Q", 1 << 40))])
     assert not client.closed
     assert b"Uptime" in client.transport.data

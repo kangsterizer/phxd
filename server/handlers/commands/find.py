@@ -7,6 +7,11 @@ FIND_MAX_ENTRIES = 20000
 FIND_MAX_MATCHES = 100
 
 def handle( server , user , arg , ref ):
+    if not user.hasPriv( PRIV_DOWNLOAD_FILES ):
+        # Searching is for those who may fetch what it finds.
+        from server.handlers.ChatHandler import chatReply
+        chatReply( server , user , ref , "You are not allowed to search files." )
+        return
     if len( arg ) > 0:
         if not server.allowRate( "command" , user.uid , MAX_COMMANDS_PER_10S , 10 ):
             from server.handlers.ChatHandler import tooFast
