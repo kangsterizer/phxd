@@ -1882,3 +1882,13 @@ def test_irc_users_see_the_agreement_unless_privileged(irc_server, tmp_path, mon
     account.privs = int(account.privs) | PRIV_NO_AGREEMENT
     database.saveAccount(account)
     assert not any("Server agreement" in l for l in irc_login("tester", "s3cret"))
+
+
+def test_irc_welcome_line_has_no_stray_colon(irc_server):
+    # The login script used to start its IRC line with ":" to make up for a
+    # character the IRC conversion dropped; it no longer drops one.
+    client = irc_server.irc_client()
+    client.register("eve")
+    client.send("PRIVMSG loginserv guest")
+    welcome = [l for l in client.take() if "Welcome to PHXD" in l]
+    assert welcome and welcome[0].split(" :", 1)[1].startswith("> Welcome to PHXD")

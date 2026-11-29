@@ -3,7 +3,7 @@ _HELP="this is the login script. it is executed at login time automatically."
 # The _* variables hold account and user data: always quote them. An
 # unquoted one in a [ ] test can make bash run commands embedded in it.
 [ "$_PROTO" == "Hotline" ] && echo -en "\r> Welcome to PHXD, $_NAME\r\r"
-[ "$_PROTO" == "IRC" ] && echo -en ":> Welcome to PHXD, $_NAME. Feeling like IRCing today ?"
+[ "$_PROTO" == "IRC" ] && echo -en "> Welcome to PHXD, $_NAME. Feeling like IRCing today ?"
 echo -en "\r"
 if [ "$_LOGIN" == "guest" ]; then
 echo -en "> Your access has been logged, $_IP\r"
