@@ -695,26 +695,36 @@ class HLPacket:
                 data = "PONG "+IRC_SERVER_NAME+" :"+ircText( token )+"\r\n"
             
             elif self.type == HTLS_HDR_CHAT:
-                try:
-                    chat = self.getString(DATA_STRING).split( ": " , 1 )[1].replace( "\r" , " " )
-                except IndexError:
-                    chat = self.getString(DATA_STRING).replace( "\r" , " " )
+                text = self.getString( DATA_STRING , "" )
                 try:
                     ( c , u ) = self.server.clients[self.getNumber( DATA_UID )]
+                except KeyError:
+                    u = None
+                if u is not None:
                     # this should be hanlded already elsewhere but forgot :(
                     if user.uid == u.uid:
                         # IRC clients show their own messages themselves.
                         return b""
                     # Public chat shows the plain nick, without the uid prefix.
                     mynick = ircSafeNick( u.nick ) or ( "user" + str( u.uid ) )
-                except KeyError:
+                    # A user's chat line is CHAT_FORMAT ("\r<nick>:  <text>"):
+                    # drop the "<nick>: " prefix, IRC shows the sender itself.
+                    try:
+                        chat = text.split( ": " , 1 )[1]
+                    except IndexError:
+                        chat = text
+                    chat = chat.replace( "\r" , " " )[1:]
+                else:
+                    # Server replies (scripts, commands) have no nick prefix:
+                    # keep the whole text, its lines separated by spaces.
                     mynick = "PHXD"
+                    chat = text.lstrip( "\r" ).replace( "\r" , " " )
                 chatid = self.getNumber( DATA_CHATID )
                 if chatid == None:
                     channel = "public"
                 else:
                     channel = str(chatid)
-                data = ":"+mynick+" PRIVMSG #"+channel+" :"+ircText( chat[1:] )+"\r\n"
+                data = ":"+mynick+" PRIVMSG #"+channel+" :"+ircText( chat )+"\r\n"
                 
             elif self.type == HTLS_HDR_MSG:
                 chat = self.getString( DATA_STRING )

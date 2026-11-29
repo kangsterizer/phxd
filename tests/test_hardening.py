@@ -103,6 +103,30 @@ class TestServerScripts:
         client.login("guest", "", "eve")
         assert shell_exec(client.user, name, "") is None
 
+    def test_script_reply_reaches_irc_whole(self, irc_server, exec_dir):
+        # Replies have no "nick:" prefix to strip: one containing ": " used
+        # to lose everything up to it, plus a character.
+        script = exec_dir / "about"
+        script.write_text('#!/bin/sh\nprintf "\\rphxd: python hxd\\rline two"\n')
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        client = irc_server.irc_client()
+        client.register("eve")
+        client.send("PRIVMSG loginserv guest")
+        client.take()
+        client.send("PRIVMSG #public :/about")
+        assert ":PHXD PRIVMSG #public :phxd: python hxd line two" in client.take()
+
+    def test_user_chat_reaches_irc_without_nick_prefix(self, irc_server):
+        watcher = irc_server.irc_client()
+        watcher.register("watcher")
+        watcher.send("PRIVMSG loginserv guest")
+        watcher.take()
+        client = irc_server.hotline_client()
+        client.login("guest", "", "eve")
+        watcher.take()
+        client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "note: hello")])
+        assert ":eve PRIVMSG #public :note: hello" in watcher.take()
+
     def test_unknown_chat_command_is_sent_as_chat(self, irc_server, exec_dir, tmp_path):
         watcher = irc_server.hotline_client()
         watcher.login("guest", "", "watcher")
