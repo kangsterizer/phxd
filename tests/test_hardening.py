@@ -1892,3 +1892,97 @@ def test_irc_welcome_line_has_no_stray_colon(irc_server):
     client.send("PRIVMSG loginserv guest")
     welcome = [l for l in client.take() if "Welcome to PHXD" in l]
     assert welcome and welcome[0].split(" :", 1)[1].startswith("> Welcome to PHXD")
+
+
+# ---------------------------------------------------------------------------
+# Server banner
+# ---------------------------------------------------------------------------
+
+
+def _packets(client, packet_type):
+    from shared.HLProtocol import HLPacket
+
+    data = client.transport.data
+    pos = 8 if data.startswith(b"TRTP") else 0  # the handshake reply
+    out = []
+    while pos + 20 <= len(data):
+        packet = HLPacket()
+        size = packet.parse(data[pos:])
+        if size <= 0:
+            break
+        if packet.type == packet_type:
+            out.append(packet)
+        pos += size
+    return out
+
+
+BANNER = "https://example.org/banner.jpg"
+
+
+@pytest.fixture
+def banner(monkeypatch):
+    import server.handlers.UserHandler as user_handler
+
+    monkeypatch.setattr(user_handler, "BANNER_URL", BANNER)
+
+
+def test_the_banner_address_comes_with_the_agreement(irc_server, banner):
+    from shared.HLProtocol import DATA_BANNER_TYPE, DATA_BANNER_URL, HTLS_HDR_SHOW_AGREEMENT
+
+    client = irc_server.hotline_client()
+    client.login("guest", "", "eve")
+    (agreement,) = _packets(client, HTLS_HDR_SHOW_AGREEMENT)
+    assert agreement.getNumber(DATA_BANNER_TYPE) == 1   # 1: at a web address
+    assert agreement.getString(DATA_BANNER_URL) == BANNER
+
+
+def test_the_banner_comes_without_an_agreement_too(irc_server, banner):
+    from shared.HLProtocol import (
+        DATA_BANNER_URL, DATA_NOAGREEMENT, HTLS_HDR_SHOW_AGREEMENT, PRIV_NO_AGREEMENT,
+    )
+
+    account = irc_server.server.database.loadAccount("tester")
+    account.privs = int(account.privs) | PRIV_NO_AGREEMENT
+    irc_server.server.database.saveAccount(account)
+    client = irc_server.hotline_client()
+    client.login("tester", "s3cret", "bob")
+    (agreement,) = _packets(client, HTLS_HDR_SHOW_AGREEMENT)
+    assert agreement.getNumber(DATA_NOAGREEMENT) == 1
+    assert agreement.getString(DATA_BANNER_URL) == BANNER
+
+
+def test_the_banner_message_follows_the_agreed_reply(irc_server, banner):
+    from shared.HLProtocol import (
+        DATA_BANNER_TYPE, DATA_BANNER_URL, DATA_NICK, HTLC_HDR_AGREED, HTLS_HDR_BANNER,
+    )
+
+    client = irc_server.hotline_client()
+    client.login("guest", "", "eve")
+    assert _packets(client, HTLS_HDR_BANNER) == []
+    client.send_packet(HTLC_HDR_AGREED, [(DATA_NICK, "eve")])
+    (message,) = _packets(client, HTLS_HDR_BANNER)
+    assert message.getBinary(DATA_BANNER_TYPE) == b"URL "
+    assert message.getString(DATA_BANNER_URL) == BANNER
+
+
+def test_no_banner_by_default(irc_server):
+    from shared.HLProtocol import (
+        DATA_BANNER_TYPE, DATA_BANNER_URL, DATA_NICK, HTLC_HDR_AGREED, HTLS_HDR_BANNER,
+        HTLS_HDR_SHOW_AGREEMENT,
+    )
+
+    client = irc_server.hotline_client()
+    client.login("guest", "", "eve")
+    client.send_packet(HTLC_HDR_AGREED, [(DATA_NICK, "eve")])
+    (agreement,) = _packets(client, HTLS_HDR_SHOW_AGREEMENT)
+    assert agreement.getNumber(DATA_BANNER_TYPE) is None
+    assert agreement.getString(DATA_BANNER_URL) is None
+    assert _packets(client, HTLS_HDR_BANNER) == []
+
+
+def test_irc_users_get_no_banner(irc_server, banner):
+    client = irc_server.irc_client()
+    client.register("eve")
+    client.send("PRIVMSG loginserv guest")
+    assert client.user.isLoggedIn() and not client.closed
+    assert not any(BANNER in line for line in client.take())

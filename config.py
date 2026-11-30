@@ -101,6 +101,11 @@ MAX_IRC_LINE = 8192
 # pushes an empty agreement so the client unblocks.
 SERVER_AGREEMENT_PATH = "support/agreement.txt"
 
+# Address of the server's banner (a 468x60 image, or larger with the same
+# shape), e.g. "https://example.org/banner.jpg". Clients fetch it from
+# there; empty means no banner.
+BANNER_URL = ""
+
 ################################################################################
 # tracker client options
 ################################################################################

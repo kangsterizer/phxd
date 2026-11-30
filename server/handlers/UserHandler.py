@@ -216,6 +216,10 @@ class UserHandler( HLPacketHandler ):
             # Mac-roman is the wire encoding; replace anything outside the
             # mac-roman set with '?' rather than crashing.
             agreement.addBinary( DATA_STRING , agreement_text.encode( 'mac-roman' , errors = 'replace' ) )
+        if BANNER_URL:
+            # Where the banner is: clients read it from the agreement.
+            agreement.addInt16( DATA_BANNER_TYPE , 1 )
+            agreement.addString( DATA_BANNER_URL , BANNER_URL )
         server.sendPacket( user.uid , agreement )
         server.logEvent( LOG_TYPE_LOGIN , "Login successful" , user )
         server.database.updateAccountStats( login , 0 , 0 , True )
@@ -459,3 +463,9 @@ class UserHandler( HLPacketHandler ):
                 # error on top of the agreement.
                 pass
         server.sendPacket( user.uid , HLPacket( HTLS_HDR_TASK , packet.seq ) )
+        if BANNER_URL and not user.isIRC:
+            # Some clients only look for the banner here, after agreeing.
+            banner = HLPacket( HTLS_HDR_BANNER )
+            banner.addBinary( DATA_BANNER_TYPE , b"URL " )
+            banner.addString( DATA_BANNER_URL , BANNER_URL )
+            server.sendPacket( user.uid , banner )

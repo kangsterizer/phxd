@@ -955,6 +955,9 @@ HTLS_HDR_CHAT =			0x0000006A
 # news pane — until they receive this packet, even when the body is
 # empty or the user has PRIV_NO_AGREEMENT set.
 HTLS_HDR_SHOW_AGREEMENT =	0x0000006D
+# Server→client push: where the server's banner is (DATA_BANNER_TYPE,
+# DATA_BANNER_URL), sent after the client agrees.
+HTLS_HDR_BANNER =		0x0000007A
 HTLS_HDR_CHAT_INVITE =		0x00000071
 HTLS_HDR_CHAT_USER_CHANGE =	0x00000075
 HTLS_HDR_CHAT_USER_LEAVE =	0x00000076
@@ -1003,6 +1006,10 @@ DATA_BANNERID =		0x00A1
 # (the user has PRIV_NO_AGREEMENT). 154 as in the original field list and
 # the mierau/hotline client; 152 (which Mobius uses) is the banner type.
 DATA_NOAGREEMENT =	0x009A
+# The server's banner: its type (1, or 'URL ' in HTLS_HDR_BANNER, for one at a
+# web address) and that address.
+DATA_BANNER_TYPE =	0x0098
+DATA_BANNER_URL =	0x0099
 DATA_SERVERNAME =	0x00A2
 DATA_FILE =		0x00C8
 DATA_FILENAME =		0x00C9
