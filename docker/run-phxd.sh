@@ -56,7 +56,7 @@ fi
 # 2. Data directories.
 for dir in "$db_dir" "$files_dir"; do
 	case "$dir" in
-		/|/app|/app/server|/app/shared|/app/support|/bin*|/boot*|/dev*|/etc*|/lib*|/proc*|/root*|/run*|/sbin*|/sys*|/usr*|/var)
+		/|/app|/app/server*|/app/shared*|/app/support*|/bin*|/boot*|/dev*|/etc*|/lib*|/proc*|/root*|/run*|/sbin*|/sys*|/usr*|/var)
 			echo "phxd: refusing to use $dir as a data directory (check db_file_basepath / file_root)" >&2
 			exit 1 ;;
 	esac
@@ -84,9 +84,7 @@ if [ -n "$tls_cert" ] && [ -n "$tls_key" ] && ! { can_read "$tls_cert" && can_re
 	copy_one() {
 		# $1 = source, $2 = copy. Replaced atomically, only when changed.
 		if [ -r "$1" ] && ! cmp -s "$1" "$2"; then
-			cp "$1" "$2.new"
-			chown "root:$run_gid" "$2.new"
-			chmod 0640 "$2.new"
+			install -m 0640 -o root -g "$run_gid" "$1" "$2.new"
 			mv -f "$2.new" "$2"
 		fi
 	}

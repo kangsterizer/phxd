@@ -32,12 +32,12 @@ def dispatchCommand( server , user , line , ref ):
         args = ""
         if len( parts ) > 1:
             args = parts[1]
-        if not COMMAND_NAME.match( cmd ):
-            return False
-        try:
-            mod = importlib.import_module( "server.handlers.commands.%s" % cmd )
-        except ImportError:
-            mod = None
+        mod = None
+        if COMMAND_NAME.match( cmd ):
+            try:
+                mod = importlib.import_module( "server.handlers.commands.%s" % cmd )
+            except ImportError:
+                mod = None
         if mod is not None:
             handler = getattr( mod , "handle" )
             handler( server , user , args , ref )
@@ -113,12 +113,8 @@ class ChatHandler( HLPacketHandler ):
         opt = packet.getNumber( DATA_OPTION , 0 )
         ref = packet.getNumber( DATA_CHATID , 0 )
         pchat = server.getChat( ref )
-        if ( pchat != None ) and not pchat.hasUser( user ):
+        if ( ref > 0 ) and ( ( pchat is None ) or not pchat.hasUser( user ) ):
             raise HLException( "You are not in this chat." )
-        if pchat == None:
-            # Not a private chat: public chat (and replies to commands
-            # mustn't echo back an arbitrary number as the chat ID).
-            ref = 0
         
         if user.hasPriv( PRIV_SEND_CHAT ) and ( len( str ) > 0 ):
             str = str.replace( "\n" , "\r" )

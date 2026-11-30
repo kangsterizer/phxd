@@ -140,12 +140,7 @@ class FileHandler( HLPacketHandler ):
             raise HLException("The specified directory does not exist.")
         if not os.path.isdir( path ):
             raise HLException("The specified path is not a directory.")
-        if ( not user.hasPriv( PRIV_VIEW_DROPBOXES ) ) and isDropBox( parts ):
-            raise HLException("You are not allowed to view drop boxes.")
-        fn = parts[-1] if parts else "" # gets folder name kang
-        #beware of non exact matches!! FIXME
-        if isDropBox( parts ) and (fn.upper()[0:4] != "DROP") and (fn.upper().find(user.account.login.upper()) < 0):
-            raise HLException("Sorry, this is not your dropbox. You are not allowed to view it")
+        checkDropBox( user , parts )
         
         reply = HLPacket( HTLS_HDR_TASK , packet.seq )
         files = os.listdir( path )
@@ -223,7 +218,7 @@ class FileHandler( HLPacketHandler ):
             raise HLException("Insufficient disk space.")
         
         # All uploads in progress should have this extension.
-        path += ".hpf"
+        path = buildPath( user.account.fileRoot , dir , name + ".hpf" )
         # Two uploads of the same name would write into the same file
         # (letting one user inject data into another's upload).
         for xfer in server.fileserver.transfers.values():
@@ -330,7 +325,7 @@ class FileHandler( HLPacketHandler ):
         info.addString( DATA_FILENAME , name )
         # FILESIZE/FILETYPE/FILECREATOR are 32-bit on the wire; addNumber's
         # auto-sizing would shrink small values (or 0 for folders) to 16 bits.
-        info.addInt32( DATA_FILESIZE , os.path.getsize( path ) & 0xFFFFFFFF )
+        info.addInt32( DATA_FILESIZE , min( os.path.getsize( path ) , 0xFFFFFFFF ) )
         info.addInt32( DATA_FILETYPE , getFileType( path ) )
         info.addInt32( DATA_FILECREATOR , getFileCreator( path ) )
         server.sendPacket( user.uid , info )

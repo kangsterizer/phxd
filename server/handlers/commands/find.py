@@ -17,16 +17,25 @@ def handle( server , user , arg , ref ):
             from server.handlers.ChatHandler import tooFast
             tooFast( server , user , ref )
             return
-        pre = len( user.account.fileRoot )
+        froot = os.path.realpath( user.account.fileRoot )
+        pre = len( froot )
         matches = []
         # The walk runs on the server's only thread: bound it so a search
         # of a large share can't stall everyone.
         visited = 0
         stopped = False
-        for ( root , dirs , files ) in os.walk( user.account.fileRoot ):
+        login_upper = user.account.login.upper()
+        for ( root , dirs , files ) in os.walk( froot ):
+            rel = os.path.relpath( root , froot )
+            rel_parts = [] if rel == "." else rel.split( os.sep )
             if not user.hasPriv( PRIV_VIEW_DROPBOXES ):
                 # Don't search (or reveal the contents of) drop boxes.
                 dirs[:] = [ d for d in dirs if "DROP BOX" not in d.upper() ]
+            elif rel_parts and ( "DROP BOX" in rel_parts[-1].upper() ):
+                # Users with PRIV_VIEW_DROPBOXES may only search Drop* or
+                # their own subfolder inside a drop box.
+                dirs[:] = [ d for d in dirs if d.upper().startswith( "DROP" ) or ( login_upper and ( login_upper in d.upper() ) ) ]
+                files = [ f for f in files if f.upper().startswith( "DROP" ) or ( login_upper and ( login_upper in f.upper() ) ) ]
             if not SHOW_DOTFILES:
                 # Nor hidden files and folders.
                 dirs[:] = [ d for d in dirs if not d.startswith( "." ) ]

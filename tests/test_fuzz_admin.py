@@ -80,6 +80,4 @@ def test_fuzz_admin(irc_server, tmp_path):
         (root / "a.txt").write_text("a")
         unhandled += run(irc_server, tmp_path, seed)
         irc_server.clock.advance(120)
-    print("\nUNHANDLED (%d):" % len(unhandled))
-    for u in sorted(set(unhandled)):
-        print("  ", u)
+    assert unhandled == []

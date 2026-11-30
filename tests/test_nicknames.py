@@ -493,3 +493,19 @@ class TestModerators:
         change_nick(target, "CatKiller")
         assert errors(target) == ["That nickname belongs to another account."]
         assert target.user.nick == "Newbie"
+
+    def test_agreed_preserves_icon_when_login_nick_conflicted(self, server):
+        hotline(server, nick="Zed")
+        client = server.hotline_client()
+        client.login("guest", "", "Zed")
+        assert client.user.nick == "Zed 2"
+        client.send_packet(HTLC_HDR_AGREED, [(DATA_NICK, "Zed"), (DATA_ICON, struct.pack("!H", 412))])
+        assert client.user.nick == "Zed 2"
+        assert client.user.icon == 412
+
+    def test_free_nick_with_empty_account_name_uses_fallback(self, server):
+        add_account(server, "blankname", "", "pw", privs=CHATTER)
+        client = irc(server, "CatKiller", "blankname", "pw")
+        assert client.user.nick == "blankname"
+        hl = hotline(server, "blankname", "pw", "CatKiller")
+        assert hl.user.nick == "blankname"

@@ -457,7 +457,7 @@ class TestIRCFramingAndTransferDoSSecurity:
         owner = irc_server.hotline_client()
         owner.login("guest", "", "owner")
         ids = [fs.addDownload(owner.uid, str(f), 0).id for _ in range(3)]
-        assert ids != list(range(1, 11))
+        assert ids != list(range(1, 4))
 
         xfid = ids[0]
         c1 = fs.buildProtocol(FakeAddress())

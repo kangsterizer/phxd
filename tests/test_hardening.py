@@ -1735,12 +1735,21 @@ def test_out_of_range_colour_is_ignored(irc_server):
 # ---------------------------------------------------------------------------
 
 
-def test_unknown_chat_id_is_public_chat(irc_server):
-    client = irc_server.hotline_client()
+def test_unknown_chat_id_is_refused(irc_server):
+    bystander = irc_server.hotline_client(host="10.0.0.2")
+    bystander.login("guest", "", "bystander")
+    before = len(bystander.transport.data)
+
+    client = irc_server.hotline_client(host="10.0.0.3")
     client.login("tester", "s3cret", "alice")
     client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "/uptime"), (DATA_CHATID, struct.pack("!Q", 1 << 40))])
     assert not client.closed
-    assert b"Uptime" in client.transport.data
+    assert errors(client) == ["You are not in this chat."]
+
+    client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "secret leak"), (DATA_CHATID, struct.pack("!L", 9999))])
+    assert not client.closed
+    assert errors(client) == ["You are not in this chat."]
+    assert b"secret leak" not in bystander.transport.data[before:]
 
 
 @pytest.mark.parametrize("line", ["JOIN #-5", "PART #-5", "KICK #public -5_x", "INVITE -5_x #-1", "PRIVMSG #-3 :hi", "WHOIS -2_x"])
@@ -1986,3 +1995,160 @@ def test_irc_users_get_no_banner(irc_server, banner):
     client.send("PRIVMSG loginserv guest")
     assert client.user.isLoggedIn() and not client.closed
     assert not any(BANNER in line for line in client.take())
+
+
+# ---------------------------------------------------------------------------
+# Additional regression checks from PR #5 review
+# ---------------------------------------------------------------------------
+
+
+def test_file_list_enforces_dropbox_ownership_on_nested_dirs(irc_server, tmp_path):
+    from shared.HLProtocol import PRIV_VIEW_DROPBOXES
+    from tests.irc_harness import md5hex
+
+    root = tmp_path / "files"
+    (root / "Drop Box" / "alice" / "drop_sub").mkdir(parents=True)
+    (root / "Drop Box" / "alice" / "drop_sub" / "secret.txt").write_text("hi")
+    (root / "Drop Box" / "alice" / "bob_notes").mkdir(parents=True)
+    (root / "Drop Box" / "alice" / "bob_notes" / "secret2.txt").write_text("hi")
+    (root / "Drop Box" / "bob").mkdir(parents=True)
+    (root / "Drop Box" / "bob" / "mine.txt").write_text("ok")
+
+    acct = make_account(login="bob", name="Bob", password=md5hex("x"), privs=PRIV_VIEW_DROPBOXES)
+    acct.fileRoot = str(root)
+    irc_server.database.saveAccount(acct)
+    bob = irc_server.hotline_client()
+    bob.login("bob", "x", "bob")
+    bob._read = len(bob.transport.data)
+
+    bob.send_packet(HTLC_HDR_FILE_LIST, [(DATA_DIR, dir_object("Drop Box", "alice", "drop_sub"))])
+    assert errors(bob) == ["Sorry, this is not your dropbox. You are not allowed to view it"]
+
+    bob.send_packet(HTLC_HDR_FILE_LIST, [(DATA_DIR, dir_object("Drop Box", "alice", "bob_notes"))])
+    assert errors(bob) == ["Sorry, this is not your dropbox. You are not allowed to view it"]
+
+    before = bob._read
+    bob.send_packet(HTLC_HDR_FILE_LIST, [(DATA_DIR, dir_object("Drop Box", "bob"))])
+    assert errors(bob) == []
+    assert b"mine.txt" in bob.transport.data[before:]
+
+
+def test_find_enforces_dropbox_ownership(irc_server, tmp_path):
+    from shared.HLProtocol import PRIV_VIEW_DROPBOXES
+    from tests.irc_harness import md5hex
+
+    root = tmp_path / "files"
+    (root / "Drop Box" / "alice").mkdir(parents=True)
+    (root / "Drop Box" / "alice" / "alice_secret.txt").write_text("x")
+    (root / "Drop Box" / "bob").mkdir(parents=True)
+    (root / "Drop Box" / "bob" / "bob_secret.txt").write_text("x")
+
+    acct = make_account(
+        login="bob",
+        name="Bob",
+        password=md5hex("x"),
+        privs=PRIV_SEND_CHAT | PRIV_DOWNLOAD_FILES | PRIV_VIEW_DROPBOXES,
+    )
+    acct.fileRoot = str(root)
+    irc_server.database.saveAccount(acct)
+    bob = irc_server.hotline_client()
+    bob.login("bob", "x", "bob")
+    before = len(bob.transport.data)
+    bob.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "/find secret")])
+    out = bob.transport.data[before:]
+    assert b"bob_secret.txt" in out
+    assert b"alice_secret.txt" not in out
+
+
+def test_broadcast_survives_synchronous_abort(irc_server):
+    from shared.HLProtocol import HLPacket, HTLS_HDR_CHAT, MAX_PENDING_OUTPUT
+
+    slow = irc_server.hotline_client(host="10.0.0.10")
+    slow.login("guest", "", "slow")
+    other = irc_server.hotline_client(host="10.0.0.11")
+    other.login("guest", "", "other")
+
+    slow.conn.pauseProducing()
+    slow.conn.pausedBytes = MAX_PENDING_OUTPUT
+    slow.transport.abortConnection = lambda: slow.conn.connectionLost(None)
+
+    pkt = HLPacket(HTLS_HDR_CHAT)
+    pkt.addString(DATA_STRING, "\rhello everyone")
+    irc_server.server.broadcastPacket(pkt)
+    assert slow.conn.connID not in irc_server.server.clients
+    assert b"hello everyone" in other.transport.data
+
+
+def test_cleanup_transfers_closes_file_and_cancels_timeout(irc_server, tmp_path):
+    f = tmp_path / "files" / "dl.bin"
+    f.write_bytes(b"hello")
+    fs = irc_server.server.fileserver
+    client = irc_server.hotline_client()
+    client.login("guest", "", "dluser")
+
+    xfer = fs.addDownload(client.uid, str(f), 0)
+    assert not xfer.file.closed
+    assert xfer.id in fs.timeouts
+
+    client.conn.connectionLost(None)
+    assert xfer.file.closed
+    assert xfer.id not in fs.timeouts
+    assert fs.findTransfer(xfer.id) is None
+
+
+def test_hyphenated_exec_script_runs(irc_server, exec_dir):
+    script = exec_dir / "my-cmd"
+    script.write_text('#!/bin/sh\necho "hyphen-ok"\n')
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    client = irc_server.hotline_client()
+    client.login("tester", "s3cret", "alice")
+    before = len(client.transport.data)
+    client.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, "/my-cmd")])
+    assert b"hyphen-ok" in client.transport.data[before:]
+
+
+def test_0wn_validation_and_non_any_name_irc(irc_server):
+    from tests.test_irc import logged_in_irc_client
+
+    mod = irc_server.hotline_client(host="10.0.0.20")
+    mod.login("tester", "s3cret", "mod")
+    mod.user.account.privs |= PRIV_KICK_USERS
+
+    # Target without PRIV_USE_ANY_NAME over IRC.
+    target = logged_in_irc_client(irc_server, "eve")
+    target.user.account.privs &= ~PRIV_USE_ANY_NAME
+    target.take()
+
+    # Invalid variable returns usage and does not announce a change.
+    before = len(mod.transport.data)
+    mod.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, f"/0wn {target.uid} bogon xyz")])
+    assert b"Usage: /0wn" in mod.transport.data[before:]
+    assert target.take() == []
+
+    # Moderator rename sticks even without PRIV_USE_ANY_NAME, with real oldnick.
+    mod.send_packet(HTLC_HDR_CHAT, [(DATA_STRING, f"/0wn {target.uid} name NewNick")])
+    assert target.user.nick == "NewNick"
+    lines = target.take()
+    assert any(l.startswith(":eve!") and l.endswith("NICK :NewNick") for l in lines)
+
+
+def test_file_get_info_clamps_4gib(irc_server, tmp_path, monkeypatch):
+    from shared.HLProtocol import DATA_FILESIZE, HLPacket
+
+    root = tmp_path / "files"
+    big = root / "huge.bin"
+    big.write_bytes(b"x")
+    real_getsize = os.path.getsize
+    monkeypatch.setattr(os.path, "getsize", lambda p: (1 << 32) if os.path.abspath(p) == str(big) else real_getsize(p))
+
+    for acct in irc_server.database.accounts:
+        acct.fileRoot = str(root)
+    client = irc_server.hotline_client()
+    client.login("tester", "s3cret", "alice")
+    before = len(client.transport.data)
+    client.send_packet(HTLC_HDR_FILE_GETINFO, [(DATA_DIR, dir_object()), (DATA_FILENAME, "huge.bin")])
+
+    pkt = HLPacket()
+    pkt.parse(client.transport.data[before:])
+    assert pkt.getNumber(DATA_FILESIZE) == 0xFFFFFFFF

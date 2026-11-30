@@ -230,13 +230,12 @@ class UserHandler( HLPacketHandler ):
     
         if user.isIRC:
             ( c , u ) = server.clients[user.uid]
+            irc_nick = ircText( user.nick )
             if user.nick != registeredNick:
                 # Renamed at login (taken, or another account's name).
-                c.send( ( ":%s!~%s@localhost NICK :%s\r\n" % ( ircText( registeredNick ) , ircText( registeredNick ) , ircText( user.nick ) ) ).encode( 'mac-roman' ) )
+                c.ircWrite( ":%s!~%s@localhost NICK :%s\r\n" % ( ircText( registeredNick ) , ircText( registeredNick ) , irc_nick ) )
 
-            c.send(
-                ( ":%s!~%s@localhost JOIN :#public\r\n" % (user.nick, user.nick) ).encode( 'mac-roman' )
-            )
+            c.ircWrite( ":%s!~%s@localhost JOIN :#public\r\n" % ( irc_nick , irc_nick ) )
             userlist = server.getOrderedUserlist()
             nicks = ""
             for myuser in userlist:
@@ -244,11 +243,11 @@ class UserHandler( HLPacketHandler ):
                     nicks += " "+ircCheckUserNick( myuser )
             # The client itself under the nickname it knows (not <uid>_<nick>,
             # which it would list as someone else, forever).
-            data = ":"+IRC_SERVER_NAME+" 353 "+user.nick+" = #public :"+ircText( user.nick )+nicks+"\r\n"
-            data += ":"+IRC_SERVER_NAME+" 366 "+user.nick+" #public :End of /NAMES list.\r\n"
-            data += "%s NOTICE %s :You are now identified for %s.\r\n" % ( NICKSERV_PREFIX , user.nick , login )
+            data = ":"+IRC_SERVER_NAME+" 353 "+irc_nick+" = #public :"+irc_nick+nicks+"\r\n"
+            data += ":"+IRC_SERVER_NAME+" 366 "+irc_nick+" #public :End of /NAMES list.\r\n"
+            data += "%s NOTICE %s :You are now identified for %s.\r\n" % ( NICKSERV_PREFIX , irc_nick , ircText( login ) )
             data += "NOTICE * :*** You have been forced to join #public\r\n"
-            c.send( data.encode( 'mac-roman' ) )
+            c.ircWrite( data )
             if agreement_text:
                 # IRC has no agreement window: show the text as notices.
                 # Those who stay connected have seen it.
@@ -266,7 +265,7 @@ class UserHandler( HLPacketHandler ):
             chat.addString( DATA_STRING , ret )
             server.sendPacket( user.uid , chat )
     
-    def handleUserChange( self , server , user , packet ):
+    def handleUserChange( self , server , user , packet , keepNickOnConflict = False ):
         # Changes a client asks for (nick, icon) are broadcast to everyone:
         # limit them. Internal ones (idle, away, account updates) carry
         # neither field and aren't counted.
@@ -288,13 +287,18 @@ class UserHandler( HLPacketHandler ):
             elif wanted != oldnick:
                 problem = server.nickProblem( user , wanted )
                 if problem is not None:
-                    if user.isIRC:
+                    if keepNickOnConflict:
+                        # E.g. HTLC_HDR_AGREED after login already chose a free nick:
+                        # keep the assigned nick without dropping icon/color updates.
+                        wanted = oldnick
+                    elif user.isIRC:
                         # IRC's "nickname is already in use": the client keeps its nick.
                         ( c , u ) = server.clients[user.uid]
                         c.ircWrite( ":%s 433 %s %s :%s\r\n" % ( IRC_SERVER_NAME , ircText( oldnick ) ,
                                                                 ircText( wanted ).replace( " " , "_" ) , problem ) )
                         return
-                    raise HLException( problem )
+                    else:
+                        raise HLException( problem )
         if user.isIRC:
             # IRC nicknames have no spaces. Done before anyone is told the
             # nickname: IRC clients know users by it, and one that changed
@@ -454,14 +458,8 @@ class UserHandler( HLPacketHandler ):
         """
         # If the AGREED packet carries nick/icon, treat it like a
         # USER_CHANGE so any updates broadcast correctly.
-        if packet.getString( DATA_NICK , None ) is not None:
-            try:
-                self.handleUserChange( server , user , packet )
-            except HLException:
-                # The nickname it logged in with was taken or another
-                # account's: it keeps the one it was given, without an
-                # error on top of the agreement.
-                pass
+        if ( packet.getString( DATA_NICK , None ) is not None ) or ( packet.getNumber( DATA_ICON , None ) is not None ):
+            self.handleUserChange( server , user , packet , keepNickOnConflict = True )
         server.sendPacket( user.uid , HLPacket( HTLS_HDR_TASK , packet.seq ) )
         if BANNER_URL and not user.isIRC:
             # Some clients only look for the banner here, after agreeing.

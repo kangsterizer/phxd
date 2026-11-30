@@ -458,8 +458,8 @@ class HLConnection( GracefulCloseMixin , Protocol ):
                 self.ircWrite( self.packet.ircreply )
             if self.isIRC and self.packet.irctrap:
                 # Unsupported command, return 421
-                self.send(
-                    ( ":"+IRC_SERVER_NAME+" 421 %s %s :Unknown command\r\n" % (user.nick, self.packet.irctrap) ).encode( 'mac-roman' )
+                self.ircWrite(
+                    ":" + IRC_SERVER_NAME + " 421 %s %s :Unknown command\r\n" % ( ircText( user.nick ) , ircText( self.packet.irctrap ) )
                 )
                 return
             if self.isIRC and self.packet.type == 0:
@@ -1023,8 +1023,9 @@ class HLServer( Factory ):
         problem = self.nickProblem( user , nick )
         if problem is None:
             return nick
+        fallback = cleanNick( ( user.account.name or user.account.login ) if user.account else "" )[:MAX_NICK_LEN] or "Unnamed"
         if ( problem != "That nickname is already in use." ) and ( user.account is not None ):
-            return cleanNick( user.account.name )[:MAX_NICK_LEN]
+            return fallback
         # IRC nicknames have no spaces.
         sep = "" if user.isIRC else " "
         for n in range( 2 , 1000 ):
@@ -1032,7 +1033,7 @@ class HLServer( Factory ):
             candidate = nick[:MAX_NICK_LEN - len( suffix )] + suffix
             if self.nickProblem( user , candidate ) is None:
                 return candidate
-        return cleanNick( user.account.name )[:MAX_NICK_LEN] if user.account else nick
+        return fallback if user.account else ( nick or "Unnamed" )
 
     def createChat( self ):
         """ Creates and registers a new private chat, returns the ID of the newly created chat. """
@@ -1064,7 +1065,7 @@ class HLServer( Factory ):
     
     def broadcastPacket( self , packet , priv = 0 ):
         """ Sends the specified packet to all connected users. If priv is specified, only sends to users with that priv. """
-        for ( conn , user ) in self.clients.values():
+        for ( conn , user ) in list( self.clients.values() ):
             if getattr( conn , "closing" , False ):
                 continue
             packet.isIRC = conn.isIRC
@@ -1127,7 +1128,7 @@ class HLServer( Factory ):
     
     def updateAccounts( self , acct ):
         """ Updates the account information for all current users with login matching that of the specified HLAccount. """
-        for ( conn , user ) in self.clients.values():
+        for ( conn , user ) in list( self.clients.values() ):
             # Logins are case-sensitive: "Bob" and "bob" are different
             # accounts, and must not get each other's privileges.
             if user.isLoggedIn() and user.local and ( user.account.login == acct.login ):

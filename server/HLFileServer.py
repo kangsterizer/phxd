@@ -100,6 +100,7 @@ class HLTransferConnection( GracefulCloseMixin , Protocol ):
                         # is; check again now that the size is known.
                         if not hasFreeSpace( os.path.dirname( self.info.path ) or "." , self.info.total ):
                             self.factory.server.log.warning( "Upload %d refused: not enough disk space for %d bytes" , xfid , self.info.total )
+                            self.factory.cancelTimeout( self.info.id )
                             self.info.claimed = True
                             self.closeConnection()
                             return
@@ -243,6 +244,7 @@ class HLFileServer (Factory):
     
     def removeTransfer( self , xfid ):
         """ Removes a transfer from the list of transfers. """
+        self.cancelTimeout( xfid )
         if xfid in self.transfers:
             info = self.transfers[xfid]
             user = self.server.getUser( info.owner )
@@ -280,4 +282,5 @@ class HLFileServer (Factory):
         """ Removes any transfers owned by owner. Should be called when the user disconnects or is disconnected. """
         for xfer in list( self.transfers.values() ):
             if xfer.owner == owner:
+                xfer.finish()
                 self.removeTransfer( xfer.id )
