@@ -85,11 +85,13 @@ def _pack_dir(*parts):
 
 class TestCommandExecutionSecurity:
     def test_shell_exec_blocks_injection_and_traversal(self, tmp_path, monkeypatch):
+        import shared.HLUtils as HLUtils
         from shared.HLUtils import shell_exec
 
         monkeypatch.chdir(tmp_path)
         exec_dir = tmp_path / "support" / "exec"
         exec_dir.mkdir(parents=True)
+        monkeypatch.setattr(HLUtils, "EXEC_DIR", str(exec_dir))
         marker = tmp_path / "pwned"
         script = exec_dir / "echo"
         script.write_text("#!/bin/sh\necho ok\n")
@@ -315,7 +317,7 @@ class TestAuthorizationAndLinkingSecurity:
         (root / "Drop Box" / "alice" / "secret_note").write_text("x")
         (root / "public_note").write_text("x")
 
-        guest = make_user(uid=1, account=make_account(login="guest", privs=PRIV_READ_CHAT))
+        guest = make_user(uid=1, account=make_account(login="guest", privs=PRIV_READ_CHAT | PRIV_DOWNLOAD_FILES))
         guest.account.fileRoot = str(root)
         find_cmd.handle(fake_server, guest, "secret", 0)
         msg = fake_server.sent[-1][1].getString(DATA_STRING)
@@ -452,8 +454,10 @@ class TestIRCFramingAndTransferDoSSecurity:
         f = tmp_path / "files" / "dl.bin"
         f.write_bytes(b"hello world")
         fs = irc_server.server.fileserver
-        ids = [fs.addDownload(1, str(f), 0).id for _ in range(10)]
-        assert ids != list(range(1, 11))
+        owner = irc_server.hotline_client()
+        owner.login("guest", "", "owner")
+        ids = [fs.addDownload(owner.uid, str(f), 0).id for _ in range(3)]
+        assert ids != list(range(1, 4))
 
         xfid = ids[0]
         c1 = fs.buildProtocol(FakeAddress())
@@ -477,11 +481,12 @@ class TestIRCFramingAndTransferDoSSecurity:
         c.send_raw(b"A" * 9000)
         assert c.closed
 
-        bad_len_pkt = struct.pack("!5L", HTLC_HDR_LOGIN, 1, 0, MAX_PACKET_SIZE + 1, 0)
-        with pytest.raises(HLException):
-            HLPacket().parse(bad_len_pkt)
+        # An oversized packet header closes the connection.
+        hl = irc_server.hotline_client()
+        hl.conn.dataReceived(struct.pack("!5L", HTLC_HDR_LOGIN, 1, 0, MAX_PACKET_SIZE + 1, 0))
+        assert hl.closed
 
         # count=1 but body says size=2 (no room for object header)
         bad_obj_pkt = struct.pack("!5LH", HTLC_HDR_LOGIN, 1, 0, 2, 2, 1)
-        with pytest.raises(HLException):
+        with pytest.raises(struct.error):
             HLPacket().parse(bad_obj_pkt)

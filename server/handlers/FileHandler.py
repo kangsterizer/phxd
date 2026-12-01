@@ -30,46 +30,78 @@ def parseDir( dir ):
         count -= 1
     return parts
 
-def _validatePathPart( part ):
-    if isinstance( part , (bytes , bytearray) ):
-        part = part.decode( 'mac-roman' )
-    if ( part in ( "." , ".." ) ) or ( "/" in part ) or ( "\\" in part ) or ( "\x00" in part ):
-        raise HLException( "Invalid path." )
-    return part
+def _checkName( part ):
+    """ Raises HLException unless ``part`` is a single, ordinary file or
+    folder name: one that can't climb out of, or skip past, its folder. """
+    if ( part in ( "." , ".." ) ) or ( "/" in part ) or ( os.sep in part ):
+        raise HLException( "Invalid file or folder name." )
+    # Control characters (NUL, CR, LF, ...) have no place in a file name
+    # and would let names forge lines in the server's logs.
+    if CONTROL_CHARS.search( part ):
+        raise HLException( "Invalid file or folder name." )
+    # Hidden files are not just left out of listings: they can't be
+    # reached at all (they may be .env files, .git folders, ...).
+    if ( not SHOW_DOTFILES ) and part.startswith( "." ):
+        raise HLException( "Invalid file or folder name." )
+
+def relativeParts( dir , file = None ):
+    """ Returns the validated path components (str) for a directory part
+    list and an optional filename, ignoring empty parts. """
+    parts = []
+    for part in list( dir ) + ( [ file ] if file else [] ):
+        if isinstance( part , (bytes , bytearray) ):
+            part = part.decode( 'mac-roman' )
+        if len( part ) == 0:
+            continue
+        _checkName( part )
+        parts.append( part )
+    return parts
 
 def buildPath( root , dir , file = None ):
-    """ Build a path from a root directory, an array of directory parts, and a filename.
-    Reject path traversal, separators, null bytes, and symlinks escaping ``root``. """
-    real_root = os.path.realpath( root )
-    pathArray = [ real_root ]
-    for part in dir:
-        part = _validatePathPart( part )
-        if len( part ) > 0:
-            pathArray.append( part )
-    if ( file != None ) and ( len( file ) > 0 ):
-        file = _validatePathPart( file )
-        pathArray.append( file )
-    candidate = os.path.join( *pathArray )
-    real_target = os.path.realpath( candidate )
-    if os.path.commonpath( [ real_root , real_target ] ) != real_root:
-        raise HLException( "Invalid path." )
-    return real_target
+    """ Build a path from a root directory, an array of directory parts, and
+    a filename. Raises HLException for any path that would leave ``root``. """
+    parts = relativeParts( dir , file )
+    path = os.sep.join( [ root ] + parts )
+    rootAbs = os.path.abspath( root )
+    pathAbs = os.path.abspath( path )
+    if not isInside( pathAbs , rootAbs ):
+        raise HLException( "Invalid file or folder name." )
+    if not ALLOW_LINKS_OUTSIDE_FILE_ROOT:
+        # Symbolic links (to folders or files) must not lead outside the
+        # root either. realpath resolves every link along the path,
+        # including in parts that don't exist yet (uploads, new folders).
+        if not isInside( os.path.realpath( path ) , os.path.realpath( root ) ):
+            raise HLException( "Invalid file or folder name." )
+    return path
 
-def _checkDropboxAccess( user , root , path ):
-    real_root = os.path.realpath( root )
-    rel = os.path.relpath( path , real_root )
-    if rel == ".":
-        return
-    parts = rel.split( os.sep )
-    for idx , part in enumerate( parts ):
+def isInside( path , root ):
+    """ True if absolute ``path`` is ``root`` or inside it. """
+    return ( path == root ) or path.startswith( root.rstrip( os.sep ) + os.sep )
+
+def requireName( name ):
+    """ Returns ``name``, or raises HLException if it is empty (which would
+    make the operation apply to the containing folder itself). """
+    if not name:
+        raise HLException( "No file or folder name given." )
+    return name
+
+def checkDropBox( user , parts ):
+    """ Users without PRIV_VIEW_DROPBOXES may upload into drop boxes but
+    not see or fetch what is in them. Users with it may only fetch from
+    their own folder inside a drop box (one named after their login). """
+    for ( i , part ) in enumerate( parts ):
         if "DROP BOX" in part.upper():
             if not user.hasPriv( PRIV_VIEW_DROPBOXES ):
                 raise HLException( "You are not allowed to view drop boxes." )
-            if idx + 1 < len( parts ):
-                sub = parts[idx + 1]
-                if ( not sub.upper().startswith( "DROP" ) ) and ( user.account.login.upper() not in sub.upper() ):
+            if i + 1 < len( parts ):
+                sub = parts[i + 1].upper()
+                if ( not sub.startswith( "DROP" ) ) and ( user.account.login.upper() not in sub ):
                     raise HLException( "Sorry, this is not your dropbox. You are not allowed to view it" )
-            break
+            return
+
+def isDropBox( parts ):
+    """ True if the path (relative to the file root) is in a drop box. """
+    return any( "DROP BOX" in part.upper() for part in parts )
 
 def getFileType( path ):
     if os.path.isdir( path ):
@@ -102,12 +134,13 @@ class FileHandler( HLPacketHandler ):
     def handleFileList( self , server , user , packet ):
         dir = parseDir( packet.getBinary( DATA_DIR ) )
         path = buildPath( user.account.fileRoot , dir )
-        
+        parts = relativeParts( dir )
+
         if not os.path.exists( path ):
             raise HLException("The specified directory does not exist.")
         if not os.path.isdir( path ):
             raise HLException("The specified path is not a directory.")
-        _checkDropboxAccess( user , user.account.fileRoot , path )
+        checkDropBox( user , parts )
         
         reply = HLPacket( HTLS_HDR_TASK , packet.seq )
         files = os.listdir( path )
@@ -124,6 +157,9 @@ class FileHandler( HLPacketHandler ):
                 # ``os.listdir`` yields ``str`` in Py3; encode the name so
                 # the trailing portion of the binary record is bytes.
                 fname_bytes = fname.encode( 'mac-roman' ) if isinstance( fname , str ) else fname
+                # Sizes are 32-bit on the wire: clamp, rather than fail to
+                # list the whole folder, for files of 4 GiB and more.
+                size = min( size , 0xFFFFFFFF )
                 data = pack( "!5L" , type , creator , size , size , len( fname_bytes ) ) + fname_bytes
                 reply.addBinary( DATA_FILE , data )
         server.sendPacket( user.uid , reply )
@@ -136,15 +172,13 @@ class FileHandler( HLPacketHandler ):
         
         if not user.hasPriv( PRIV_DOWNLOAD_FILES ):
             raise HLException("You are not allowed to download files.")
-        if not name:
-            raise HLException("Specified file does not exist.")
-        path = buildPath( user.account.fileRoot , dir , name )
-        _checkDropboxAccess( user , user.account.fileRoot , path )
+        path = buildPath( user.account.fileRoot , dir , requireName( name ) )
+        checkDropBox( user , relativeParts( dir , name ) )
         if not os.path.isfile( path ):
             raise HLException("Specified file does not exist.")
         
         offset = resume.forkOffset( HLCharConst( "DATA" ) )
-        if offset < 0 or offset > os.path.getsize( path ):
+        if ( offset < 0 ) or ( offset > os.path.getsize( path ) ):
             raise HLException("Invalid resume offset.")
         xfer = server.fileserver.addDownload( user.uid , path , offset )
         
@@ -165,34 +199,40 @@ class FileHandler( HLPacketHandler ):
         
         if not user.hasPriv( PRIV_UPLOAD_FILES ):
             raise HLException("You are not allowed to upload files.")
-        if not name:
-            raise HLException("Invalid path.")
-        
-        upDir = buildPath( user.account.fileRoot , dir )
-        if not os.path.isdir( upDir ):
-            raise HLException("The specified directory does not exist.")
-        relUpDir = os.path.relpath( upDir , os.path.realpath( user.account.fileRoot ) )
-        if ( not user.hasPriv( PRIV_UPLOAD_ANYWHERE ) ) and ( "UPLOAD" not in relUpDir.upper() ):
-            raise HLException("You must upload to an upload directory.")
-
-        path = buildPath( user.account.fileRoot , dir , name )
+        path = buildPath( user.account.fileRoot , dir , requireName( name ) )
         if os.path.exists( path ):
             # If this path exists, theres already a complete file.
             raise HLException("File already exists.")
+        dirParts = relativeParts( dir )
+        if ( not user.hasPriv( PRIV_UPLOAD_ANYWHERE ) ) and not any( "UPLOAD" in part.upper() for part in dirParts ):
+            raise HLException("You must upload to an upload directory.")
         
         # Make sure we have enough disk space to accept the file. In Py3
         # ``os.statvfs`` returns a named tuple, not an indexable mapping —
         # the old ``F_BAVAIL`` / ``F_FRSIZE`` constants from the (removed)
         # ``statvfs`` module are gone. Use the named attributes instead.
-        info = os.statvfs( upDir )
-        free = info.f_bavail * info.f_frsize
-        if size > free:
+        upDir = buildPath( user.account.fileRoot , dir )
+        if not os.path.isdir( upDir ):
+            raise HLException("The specified directory does not exist.")
+        if not hasFreeSpace( upDir , size ):
             raise HLException("Insufficient disk space.")
         
         # All uploads in progress should have this extension.
         path = buildPath( user.account.fileRoot , dir , name + ".hpf" )
+        # Two uploads of the same name would write into the same file
+        # (letting one user inject data into another's upload).
+        for xfer in server.fileserver.transfers.values():
+            if ( xfer.type == 1 ) and ( os.path.abspath( xfer.path ) == os.path.abspath( path ) ):
+                raise HLException("This file is already being uploaded.")
+        # Resuming appends to the existing partial file: only its own
+        # uploader may do that, or someone else could put their data in
+        # front of (or after) another user's upload.
+        key = os.path.abspath( path )
+        if os.path.lexists( path ) and ( server.fileserver.partialOwners.get( key ) != user.account.login ):
+            raise HLException("An interrupted upload of this file by someone else is waiting to be resumed. Please use another name.")
         
         xfer = server.fileserver.addUpload( user.uid , path )
+        server.fileserver.partialOwners[key] = user.account.login
         if size > 0:
             xfer.total = size
         reply = HLPacket( HTLS_HDR_TASK , packet.seq )
@@ -208,34 +248,30 @@ class FileHandler( HLPacketHandler ):
         dir = parseDir( packet.getBinary( DATA_DIR ) )
         name = packet.getString( DATA_FILENAME , "" )
         
-        if not user.hasPriv( PRIV_DELETE_FILES ) and not user.hasPriv( PRIV_DELETE_FOLDERS ):
-            raise HLException("You are not allowed to delete files.")
-        if not name:
-            raise HLException("Specified file does not exist.")
-        path = buildPath( user.account.fileRoot , dir , name )
-        if path == os.path.realpath( user.account.fileRoot ):
-            raise HLException("Invalid path.")
+        path = buildPath( user.account.fileRoot , dir , requireName( name ) )
         if not os.path.lexists( path ):
             raise HLException("Specified file does not exist.")
+        isFolder = os.path.isdir( path ) and not os.path.islink( path )
+        if isFolder and not user.hasPriv( PRIV_DELETE_FOLDERS ):
+            raise HLException("You are not allowed to delete folders.")
+        if ( not isFolder ) and not user.hasPriv( PRIV_DELETE_FILES ):
+            raise HLException("You are not allowed to delete files.")
         
-        if os.path.islink( path ):
-            if not user.hasPriv( PRIV_DELETE_FILES ):
-                raise HLException("You are not allowed to delete files.")
-            os.unlink( path )
-        elif os.path.isdir( path ):
-            if not user.hasPriv( PRIV_DELETE_FOLDERS ):
-                raise HLException("You are not allowed to delete folders.")
-            # First, recursively delete everything inside the directory.
+        if isFolder:
+            # First, recursively delete everything inside the directory
+            # (symbolic links are removed, never followed).
             for ( root , dirs , files ) in os.walk( path , topdown = False ):
-                for fname in files:
-                    os.unlink( os.path.join( root , fname ) )
-                for dname in dirs:
-                    os.rmdir( os.path.join( root , dname ) )
+                for name in files:
+                    os.unlink( os.path.join( root , name ) )
+                for name in dirs:
+                    sub = os.path.join( root , name )
+                    if os.path.islink( sub ):
+                        os.unlink( sub )
+                    else:
+                        os.rmdir( sub )
             # Then delete the directory itself.
             os.rmdir( path )
         else:
-            if not user.hasPriv( PRIV_DELETE_FILES ):
-                raise HLException("You are not allowed to delete files.")
             os.unlink( path )
         
         server.sendPacket( user.uid , HLPacket( HTLS_HDR_TASK , packet.seq ) )
@@ -246,12 +282,8 @@ class FileHandler( HLPacketHandler ):
         
         if not user.hasPriv( PRIV_CREATE_FOLDERS ):
             raise HLException("You are not allowed to create folders.")
-        if not name:
-            raise HLException("Invalid path.")
-        path = buildPath( user.account.fileRoot , dir , name )
-        if path == os.path.realpath( user.account.fileRoot ):
-            raise HLException("Invalid path.")
-        if os.path.exists( path ):
+        path = buildPath( user.account.fileRoot , dir , requireName( name ) )
+        if os.path.lexists( path ):
             raise HLException("Specified directory/file already exists.")
         
         os.mkdir( path , 0o755 )
@@ -262,22 +294,19 @@ class FileHandler( HLPacketHandler ):
         newDir = parseDir( packet.getBinary( DATA_NEWDIR ) )
         name = packet.getString( DATA_FILENAME , "" )
         
-        if not user.hasPriv( PRIV_MOVE_FILES ) and not user.hasPriv( PRIV_MOVE_FOLDERS ):
-            raise HLException("You are not allowed to move files.")
-        if not name:
-            raise HLException("Invalid file or directory.")
-        oldPath = buildPath( user.account.fileRoot , oldDir , name )
+        oldPath = buildPath( user.account.fileRoot , oldDir , requireName( name ) )
         newPath = buildPath( user.account.fileRoot , newDir , name )
-        if oldPath == os.path.realpath( user.account.fileRoot ):
-            raise HLException("Invalid path.")
         
-        if not os.path.exists( oldPath ):
+        if not os.path.lexists( oldPath ):
             raise HLException("Invalid file or directory.")
-        if os.path.isdir( oldPath ) and not user.hasPriv( PRIV_MOVE_FOLDERS ):
-            raise HLException("You are not allowed to move folders.")
-        if ( not os.path.isdir( oldPath ) ) and not user.hasPriv( PRIV_MOVE_FILES ):
+        if os.path.isdir( oldPath ):
+            if not user.hasPriv( PRIV_MOVE_FOLDERS ):
+                raise HLException("You are not allowed to move folders.")
+            if os.path.abspath( newPath ).startswith( os.path.abspath( oldPath ) + os.sep ):
+                raise HLException("A folder cannot be moved into itself.")
+        elif not user.hasPriv( PRIV_MOVE_FILES ):
             raise HLException("You are not allowed to move files.")
-        if os.path.exists( newPath ):
+        if os.path.lexists( newPath ):
             raise HLException("The specified file already exists.")
         
         os.rename( oldPath , newPath )
@@ -287,8 +316,8 @@ class FileHandler( HLPacketHandler ):
         dir = parseDir( packet.getBinary( DATA_DIR ) )
         name = packet.getString( DATA_FILENAME , "" )
         
-        path = buildPath( user.account.fileRoot , dir , name )
-        _checkDropboxAccess( user , user.account.fileRoot , path )
+        path = buildPath( user.account.fileRoot , dir , requireName( name ) )
+        checkDropBox( user , relativeParts( dir , name ) )
         if not os.path.exists( path ):
             raise HLException("No such file or directory.")
         
@@ -296,7 +325,7 @@ class FileHandler( HLPacketHandler ):
         info.addString( DATA_FILENAME , name )
         # FILESIZE/FILETYPE/FILECREATOR are 32-bit on the wire; addNumber's
         # auto-sizing would shrink small values (or 0 for folders) to 16 bits.
-        info.addInt32( DATA_FILESIZE , os.path.getsize( path ) )
+        info.addInt32( DATA_FILESIZE , min( os.path.getsize( path ) , 0xFFFFFFFF ) )
         info.addInt32( DATA_FILETYPE , getFileType( path ) )
         info.addInt32( DATA_FILECREATOR , getFileCreator( path ) )
         server.sendPacket( user.uid , info )
@@ -306,25 +335,18 @@ class FileHandler( HLPacketHandler ):
         oldName = packet.getString( DATA_FILENAME , "" )
         newName = packet.getString( DATA_NEWFILE , oldName )
         
-        if ( oldName != newName ) and ( not user.hasPriv( PRIV_RENAME_FILES ) ) and ( not user.hasPriv( PRIV_RENAME_FOLDERS ) ):
-            raise HLException("You cannot rename files.")
-        if not oldName or not newName:
-            raise HLException("Invalid file or directory.")
+        oldPath = buildPath( user.account.fileRoot , dir , requireName( oldName ) )
+        newPath = buildPath( user.account.fileRoot , dir , requireName( newName ) )
         
-        oldPath = buildPath( user.account.fileRoot , dir , oldName )
-        newPath = buildPath( user.account.fileRoot , dir , newName )
-        real_root = os.path.realpath( user.account.fileRoot )
-        if oldPath == real_root or newPath == real_root:
-            raise HLException("Invalid path.")
-        
-        if not os.path.exists( oldPath ):
+        if not os.path.lexists( oldPath ):
             raise HLException("Invalid file or directory.")
         if oldName != newName:
-            if os.path.isdir( oldPath ) and not user.hasPriv( PRIV_RENAME_FOLDERS ):
-                raise HLException("You cannot rename folders.")
-            if ( not os.path.isdir( oldPath ) ) and not user.hasPriv( PRIV_RENAME_FILES ):
+            if os.path.isdir( oldPath ):
+                if not user.hasPriv( PRIV_RENAME_FOLDERS ):
+                    raise HLException("You cannot rename folders.")
+            elif not user.hasPriv( PRIV_RENAME_FILES ):
                 raise HLException("You cannot rename files.")
-        if os.path.exists( newPath ):
+        if os.path.lexists( newPath ):
             raise HLException("The specified file already exists.")
         
         os.rename( oldPath , newPath )

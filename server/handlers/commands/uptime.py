@@ -3,6 +3,10 @@ from shared.HLProtocol import *
 import time
 
 def handle( server , user , args , ref ):
+    if user.isGuest():
+        from server.handlers.ChatHandler import chatReply
+        chatReply( server , user , ref , "/uptime is not available to guests." )
+        return
     secs = int( time.time() - server.startTime )
     # Use floor-division so each component is an int (Py3's / is float).
     days = secs // 86400

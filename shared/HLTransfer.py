@@ -109,6 +109,8 @@ class HLUpload( HLTransfer ):
         HLTransfer.__init__( self , id , path , owner , 1 )
         # Append-mode binary so writes don't try to text-encode incoming
         # bytes from the upload connection.
+        self.renamed = False
+        self.hpfPath = path
         self.file = open( path , "ab" )
         self.initialSize = os.path.getsize( path )
         self.buffer = b""
@@ -117,7 +119,6 @@ class HLUpload( HLTransfer ):
         self.currentFork = 0
         self.forkSize = 0
         self.forkOffset = 0
-        self.finished = False
     
     def overallPercent( self ):
         done = self.initialSize + self.transferred
@@ -128,6 +129,9 @@ class HLUpload( HLTransfer ):
     
     def parseData( self , data ):
         """ Called when data is received from the upload connection. writes any data received for the DATA fork out to the specified file. """
+        # Never accept more than the size announced (and checked against
+        # the free disk space) for this upload.
+        data = data[:max( 0 , self.total - self.transferred )]
         self.buffer += data
         self.transferred += len( data )
         while True:
@@ -164,14 +168,24 @@ class HLUpload( HLTransfer ):
                         return True
                     self.state = STATE_HEADER
     
+    def isComplete( self ):
+        """ An upload whose size isn't known yet is not complete. """
+        return ( self.total > 0 ) and ( self.transferred >= self.total )
+
     def finish( self ):
-        """ Called when the upload connection closes. If the upload is complete, renames the file, stripping off the .hpf extension. """
-        if self.finished:
-            return
-        self.finished = True
+        """ Called when the upload is done or its connection closes (so
+        possibly twice). If the upload is complete, renames the file once,
+        stripping off the .hpf extension, unless that would replace an
+        existing file. """
         self.file.close()
-        if self.isComplete() and self.path.endswith( ".hpf" ):
-            newPath = self.path[:-4]
-            os.rename( self.path , newPath )
-            self.path = newPath
-            self.name = os.path.basename( self.path )
+        if self.renamed or not self.isComplete() or not self.path.endswith( ".hpf" ):
+            return
+        self.renamed = True
+        newPath = self.path[:-4]
+        if os.path.lexists( newPath ):
+            # Created meanwhile (e.g. another upload of the same name):
+            # keep this one as .hpf rather than overwrite it.
+            return
+        os.rename( self.path , newPath )
+        self.path = newPath
+        self.name = os.path.basename( self.path )

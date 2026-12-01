@@ -12,6 +12,12 @@
 server_name: "phxd server"
 server_description: "Yet another phxd server instance"
 # server_port: 5500
+# Connection agreement shown to Hotline users (read at every login). In
+# Docker, mount your own file and point this at it.
+# server_agreement_path: support/agreement.txt
+# Web address of the server's banner (468x60, or larger with the same shape);
+# phxd doesn't serve the image itself. Empty means no banner.
+# banner_url: https://example.org/banner.jpg
 
 # Hotline trackers to register with: "host:port", or just "host" for the
 # default tracker port 5499.
@@ -40,3 +46,21 @@ log_level: INFO
 # tls_key: /etc/letsencrypt/live/chat.example.org/privkey.pem
 # hotline_tls_port: 5600
 # irc_tls_port: 6697
+
+# Abuse limits (0 disables the per-address ones). They assume phxd sees each
+# client's real address; behind a proxy that hides it, set the first two to 0.
+# max_connections_per_ip: 10
+# max_login_failures: 5
+# login_failure_window: 300
+# Seconds an address stays banned after too many failed logins (bans are
+# kept in memory: a restart lifts them).
+# ban_time: 900
+# login_timeout: 60
+# Uploads must leave this many megabytes free on the files disk.
+# min_free_space_mb: 1024
+
+# Optional services without authentication; keep them private.
+# enable_xmlrpc: false
+# xmlrpc_interface: 127.0.0.1      # "0.0.0.0" listens everywhere
+# enable_server_linking: false
+# link_allowed_hosts: [127.0.0.1, "::1"]

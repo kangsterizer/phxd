@@ -35,14 +35,127 @@ try:
 except NameError:
     TLS_CERT = ""
     TLS_KEY = ""
+try:
+    LOGIN_TIMEOUT
+except NameError:
+    LOGIN_TIMEOUT = 60
+try:
+    MAX_CONNECTIONS_PER_IP
+except NameError:
+    MAX_CONNECTIONS_PER_IP = 10
+try:
+    MAX_LOGIN_FAILURES
+except NameError:
+    MAX_LOGIN_FAILURES = 5
+    LOGIN_FAILURE_WINDOW = 5 * 60
+try:
+    MAX_PACKET_SIZE
+except NameError:
+    MAX_PACKET_SIZE = 256 * 1024
+# Largest transaction accepted before logging in (a login is well under
+# 1 KB): a partial packet is held in memory until it is complete.
+MAX_PRELOGIN_PACKET_SIZE = 16 * 1024
+try:
+    MAX_IRC_LINE
+except NameError:
+    MAX_IRC_LINE = 8192
+try:
+    MIN_FREE_SPACE_MB
+except NameError:
+    MIN_FREE_SPACE_MB = 1024
+try:
+    MAX_CONNECTIONS_TOTAL
+except NameError:
+    MAX_CONNECTIONS_TOTAL = 1000
+# Addresses tracked at once by the rate limits and failed-login counts;
+# beyond this, the oldest are forgotten (bounding their memory and the
+# cost of cleaning them up, whatever the number of attacking addresses).
+MAX_TRACKED_KEYS = 20000
+try:
+    LOG_LINES_PER_MINUTE
+except NameError:
+    LOG_LINES_PER_MINUTE = 300
+try:
+    MAX_CONNECTS_PER_MINUTE
+except NameError:
+    MAX_CONNECTS_PER_MINUTE = 60
+try:
+    MAX_LOGINS_PER_MINUTE
+except NameError:
+    MAX_LOGINS_PER_MINUTE = 20
+try:
+    MAX_COMMANDS_PER_10S
+except NameError:
+    MAX_COMMANDS_PER_10S = 5
+try:
+    MAX_CHAT_LINES
+except NameError:
+    MAX_CHAT_LINES = 20
+    MAX_CHAT_LINES_PER_10S = 30
+# Output (bytes) the server keeps for a client that isn't reading it
+# before disconnecting it: unread output is held in memory.
+MAX_PENDING_OUTPUT = 2 * 1024 * 1024
+try:
+    SHARED_ADDRESSES
+except NameError:
+    SHARED_ADDRESSES = [ "auto" ]
 
-MAX_PACKET_SIZE = 1024 * 1024
+def defaultGateway( routes = "/proc/net/route" ):
+    """ This host's IPv4 default gateway (Linux), or None. """
+    import socket , struct
+    try:
+        with open( routes ) as fp:
+            for line in fp.readlines()[1:]:
+                fields = line.split()
+                if len( fields ) > 2 and fields[1] == "00000000":
+                    return socket.inet_ntoa( struct.pack( "<L" , int( fields[2] , 16 ) ) )
+    except ( OSError , ValueError ):
+        pass
+    return None
 
-def _ircSanitizeLine( text ):
-    """ Strips line breaks and NUL bytes to prevent IRC command injection. """
-    if text is None:
-        return ""
-    return text.replace( "\r" , " " ).replace( "\n" , " " ).replace( "\x00" , "" )
+def sharedAddresses():
+    """ The set of SHARED_ADDRESSES, with "auto" resolved. """
+    result = set()
+    for addr in SHARED_ADDRESSES:
+        if addr == "auto":
+            gateway = defaultGateway()
+            if gateway:
+                result.add( gateway )
+        elif addr:
+            result.add( addr )
+    return result
+
+# Packets (or IRC lines) a connection may send before logging in.
+MAX_PRELOGIN_PACKETS = 50
+try:
+    MAX_TRANSFERS_PER_USER
+except NameError:
+    MAX_TRANSFERS_PER_USER = 20
+try:
+    ALLOW_LINKS_OUTSIDE_FILE_ROOT
+except NameError:
+    ALLOW_LINKS_OUTSIDE_FILE_ROOT = False
+try:
+    XMLRPC_INTERFACE
+except NameError:
+    XMLRPC_INTERFACE = "127.0.0.1"
+try:
+    LINK_ALLOWED_HOSTS
+except NameError:
+    LINK_ALLOWED_HOSTS = [ "127.0.0.1" , "::1" ]
+
+def hasFreeSpace( directory , size ):
+    """ True if ``size`` more bytes can be written in ``directory`` while
+    leaving MIN_FREE_SPACE_MB free on its disk. """
+    import os
+    try:
+        info = os.statvfs( directory )
+    except OSError:
+        return False
+    free = info.f_bavail * info.f_frsize
+    return size + MIN_FREE_SPACE_MB * 1024 * 1024 <= free
+
+# Source prefix for notices from the (virtual) NickServ service.
 NICKSERV_PREFIX = ":NickServ!NickServ@services"
 
 def buildTrackerClientPacket(name, description, port, users, tlsPort=0):
@@ -76,6 +189,47 @@ def ircSafeNick( nick ):
         nick = nick.decode( 'mac-roman' )
     nick = ( nick or "" ).replace( "'" , "`" )
     return IRC_NICK_INVALID.sub( "" , nick )
+
+CONTROL_CHARS = re.compile( r'[\x00-\x1f\x7f]' )
+
+def cleanNick( nick ):
+    """ Removes control characters (CR, LF, tab, NUL, ...) from a nickname:
+    they have no place in one, and would let a nick inject lines into IRC
+    output or break the tab-separated text database. """
+    if isinstance( nick , (bytes , bytearray) ):
+        nick = nick.decode( 'mac-roman' )
+    return CONTROL_CHARS.sub( "" , nick or "" )
+
+# Characters that pass for others in a nickname, mapped after the nickname is
+# lowercased and its accents dropped. The protocol's character set is Mac Roman,
+# so these are the lookalikes there are. i, l, 1, | and dotless i are all one
+# letter here (so CatKiIler and CatKi11er are CatKiller); a few genuinely
+# different names then count as the same (Bill and Bili), which is the price.
+_NICK_LOOKALIKES = str.maketrans( {
+    "0": "o" , "1": "l" , "i": "l" , "|": "l" , "\u0131": "l" , "\u00a1": "l" ,
+    "\u00f8": "o" , "\u00e6": "ae" , "\u0153": "oe" , "\u00df": "ss" ,
+    "\u00b5": "u" , "\u03bc": "u" , "\u0192": "f" ,
+} )
+
+def nickKey( nick ):
+    """ The form nicknames are compared in, so that one can't pass for
+    another: lower case, accents dropped, lookalikes merged, letters and
+    digits only ("Cät Kı11er", "CATKILLER" and "cat_killer" are the same).
+    A nickname with no letters or digits is compared as it is, lower case. """
+    import unicodedata
+    nick = cleanNick( nick )
+    folded = unicodedata.normalize( "NFKD" , nick.lower() ).translate( _NICK_LOOKALIKES )
+    key = "".join( c for c in folded if c.isascii() and c.isalnum() )
+    return key or nick.lower()
+
+def ircText( text ):
+    """ Makes text safe to put inside a single IRC line: CR and LF would
+    end the line and start a new (forged) one, NUL is forbidden. """
+    if text is None:
+        return ""
+    if isinstance( text , (bytes , bytearray) ):
+        text = text.decode( 'mac-roman' )
+    return str( text ).replace( "\r" , " " ).replace( "\n" , " " ).replace( "\0" , "" )
 
 def ircNick( uid , nick ):
     """ Returns the IRC nickname of a user: <uid>_<sanitized nick>. """
@@ -181,12 +335,15 @@ class HLObject:
         """ Returns a flattened, byte-swapped string for this hotline object. """
         #Significantly modified
         type_bytes = self.type.to_bytes(2, byteorder='big')
-        len_bytes = len(self.data).to_bytes(2, byteorder='big')
         data_bytes = self.data
-        
-        if not isinstance(self.data, bytes):
+        if not isinstance(self.data, (bytes, bytearray)):
             # make it bytes
-            data_bytes = self.data.encode('mac-roman')
+            data_bytes = self.data.encode('mac-roman', errors='replace')
+        # A field's length is 16 bits on the wire: longer data (e.g. a
+        # very long message from a client) is cut rather than failing to
+        # send at all. (The length was also taken before encoding.)
+        data_bytes = bytes(data_bytes[:0xFFFF])
+        len_bytes = len(data_bytes).to_bytes(2, byteorder='big')
         return type_bytes + len_bytes + data_bytes
 
 
@@ -342,8 +499,9 @@ class HLPacket:
                         self.addNumber( DATA_OPTION , 0 )
                         self.addNumber( DATA_CHATID , chatid )
                     except:
-                        #TODO Handle condition or throw away ?
-                        print("handle that")
+                        # Malformed channel message: ignore it (no log line:
+                        # any client could send these as fast as it likes).
+                        pass
                 # Private Message
                 else:
                     # Authentication "bots"
@@ -364,7 +522,6 @@ class HLPacket:
                         except IndexError:
                             # No password provided, but HL can handle blank passwords, try that.
                             self.addString(DATA_PASSWORD, HLEncode(""))
-                            print("no password provided..")
                     else:
                         try:
                             uid = int( line.split( " " , 2 )[1].split( "_" , 1 )[0] )
@@ -372,8 +529,8 @@ class HLPacket:
                             self.addNumber( DATA_UID , uid )
                             self.addString( DATA_STRING , line.split( " " , 2 )[2][1:] )
                         except:
-                            # Throw an error, needs HLException
-                            print("handle that")
+                            # Malformed private message: ignore it.
+                            pass
             elif cmd == "WHO":
                 self.type = HTLC_HDR_USER_LIST
                 
@@ -434,9 +591,6 @@ class HLPacket:
             if len( data ) < 20:
                 return 0
             ( self.type , self.seq , self.flags , size , check ) = unpack( "!5L", data[0:20] )
-            if size > MAX_PACKET_SIZE:
-                from shared.HLTypes import HLException
-                raise HLException( "Packet too large." , True )
             if ( len( data ) - 20 ) < size:
                 return 0
             if size >= 2:
@@ -446,13 +600,11 @@ class HLPacket:
                 pos += 2
                 while count > 0:
                     if pos + 4 > end:
-                        from shared.HLTypes import HLException
-                        raise HLException( "Malformed packet." , True )
+                        raise error( "object header past the end of the packet" )
                     ( obj_type , obj_size ) = unpack( "!2H", data[pos:pos+4] )
                     pos += 4
                     if pos + obj_size > end:
-                        from shared.HLTypes import HLException
-                        raise HLException( "Malformed packet." , True )
+                        raise error( "object data past the end of the packet" )
                     obj = HLObject( obj_type , data[pos:pos+obj_size] )
                     self.addObject( obj )
                     pos += obj_size
@@ -539,46 +691,73 @@ class HLPacket:
                 return bytes( obj.data )
         return default
     
+    def _ircRealName( self , viewer , u ):
+        """ The "real name" shown for ``u`` in WHO replies: its account's
+        name only for those allowed to see user info (as for Hotline
+        clients), so guests can't tell who holds privileged accounts. """
+        if ( viewer is not None ) and ( viewer.uid == u.uid or viewer.hasPriv( PRIV_USER_INFO ) ):
+            return ircText( u.account.name ).replace( " " , "_" ) or "-"
+        return ircCheckUserNick( u )
+
+    def _ircHost( self , viewer , u ):
+        """ The host part of ``u``'s IRC hostmask as shown to ``viewer``:
+        IP addresses are only shown to users allowed to see user info (as
+        for Hotline clients) and to the user themselves. """
+        if ( viewer is not None ) and ( viewer.uid == u.uid or viewer.hasPriv( PRIV_USER_INFO ) ):
+            return ircText( u.ip )
+        return "hidden"
+
     def flatten( self , user ):
         """ Returns a flattened string of this packet and embedded objects. """
         data = ""
         if self.isIRC:
             if self.type == HTLS_HDR_PING:
                 # RFC 2812: PONG <server> :<token from the PING>
-                token = _ircSanitizeLine( self.getString( DATA_STRING , IRC_SERVER_NAME ) )
-                data = "PONG "+IRC_SERVER_NAME+" :"+token+"\r\n"
+                token = self.getString( DATA_STRING , IRC_SERVER_NAME )
+                data = "PONG "+IRC_SERVER_NAME+" :"+ircText( token )+"\r\n"
             
             elif self.type == HTLS_HDR_CHAT:
-                try:
-                    chat = _ircSanitizeLine( self.getString(DATA_STRING).split( ": " , 1 )[1] )
-                except IndexError:
-                    chat = _ircSanitizeLine( self.getString(DATA_STRING) )
+                text = self.getString( DATA_STRING , "" )
                 try:
                     ( c , u ) = self.server.clients[self.getNumber( DATA_UID )]
+                except KeyError:
+                    u = None
+                if u is not None:
                     # this should be hanlded already elsewhere but forgot :(
                     if user.uid == u.uid:
-                        return data
+                        # IRC clients show their own messages themselves.
+                        return b""
                     # Public chat shows the plain nick, without the uid prefix.
                     mynick = ircSafeNick( u.nick ) or ( "user" + str( u.uid ) )
-                except KeyError:
+                    # A user's chat line is CHAT_FORMAT ("\r<nick>:  <text>"):
+                    # drop the "<nick>: " prefix, IRC shows the sender itself.
+                    try:
+                        chat = text.split( ": " , 1 )[1]
+                    except IndexError:
+                        chat = text
+                    chat = chat.replace( "\r" , " " )[1:]
+                else:
+                    # Server replies (scripts, commands) have no nick prefix:
+                    # keep the whole text, its lines separated by spaces.
                     mynick = "PHXD"
+                    chat = text.lstrip( "\r" ).replace( "\r" , " " )
                 chatid = self.getNumber( DATA_CHATID )
                 if chatid == None:
                     channel = "public"
                 else:
                     channel = str(chatid)
-                data = ":"+mynick+" PRIVMSG #"+channel+" :"+chat[1:]+"\r\n"
+                data = ":"+mynick+" PRIVMSG #"+channel+" :"+ircText( chat )+"\r\n"
                 
             elif self.type == HTLS_HDR_MSG:
-                chat = _ircSanitizeLine( self.getString( DATA_STRING , "" ) )
+                chat = self.getString( DATA_STRING )
                 try:
                     ( c , u ) = self.server.clients[self.getNumber( DATA_UID )]
                     mynick = ircCheckUserNick( u )
-                    myip = u.ip
+                    myip = self._ircHost( user , u )
                 except KeyError:
                     mynick = "PHXD"
                     myip = "127.0.0.1"
-                data = ":"+mynick+"!~"+mynick+"@"+myip+" PRIVMSG "+_ircSanitizeLine( user.nick )+" :"+chat+"\r\n"
+                data = ":"+mynick+"!~"+mynick+"@"+myip+" PRIVMSG "+ircText( user.nick )+" :"+ircText( chat )+"\r\n"
             
             elif self.type == HTLS_HDR_USER_LEAVE:
                 ( c, u ) = self.server.clients[self.getNumber( DATA_UID )]
@@ -587,20 +766,21 @@ class HLPacket:
                     proto = "IRC"
                 else:
                     proto = "Hotline"
-                data = ":"+mynick+"!~"+mynick+"@"+u.ip+" PART #public :Client disconnected from "+proto+"\r\n"
+                data = ":"+mynick+"!~"+mynick+"@"+self._ircHost( user , u )+" PART #public :Client disconnected from "+proto+"\r\n"
 
             elif self.type == HTLS_HDR_USER_CHANGE:
                 ( c, u ) = self.server.clients[self.getNumber( DATA_UID )]
                 mynick = ircCheckUserNick( u )
-                oldnick = _ircSanitizeLine( self.getString( DATA_IRC_OLD_NICK , "" ) )
+                oldnick = ircText( self.getString( DATA_IRC_OLD_NICK , "" ) )
+                host = self._ircHost( user , u )
                 if not u.valid: # Login ? If so, force join the public channel
-                    data = ":"+mynick+"!~"+mynick+"@"+u.ip+" JOIN :#public\r\n"
+                    data = ":"+mynick+"!~"+mynick+"@"+host+" JOIN :#public\r\n"
                 else:
-                    if u.nick == oldnick:
+                    if ircText( u.nick ) == oldnick:
                         data = "NOTICE *: *** "+oldnick+" changed status to "+str( u.status )+"\r\n"
                     else:
                         if user.uid == u.uid:
-                            data = ":"+oldnick+"!~"+oldnick+"@"+u.ip+" NICK :"+_ircSanitizeLine( user.nick )+"\r\n"
+                            data = ":"+oldnick+"!~"+oldnick+"@"+host+" NICK :"+ircText( user.nick )+"\r\n"
                         else:
                             data = ":"+ircNick( u.uid , oldnick )+" NICK "+ircCheckUserNick( u )+"\r\n"
                         
@@ -613,9 +793,8 @@ class HLPacket:
                         ( c , u ) = self.server.clients[uid]
                         mynick = ircCheckUserNick( u )
                         if u.isLoggedIn():
-                            acct_name = _ircSanitizeLine( u.account.name ).replace( " ", "_" )
-                            data += ":"+IRC_SERVER_NAME+" 352 "+mynick+" #public "+mynick+" "+u.ip+" "+IRC_SERVER_NAME+" "+acct_name+"\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 315 "+_ircSanitizeLine( user.nick )+" #public :End of /WHO list.\r\n"
+                            data += ":"+IRC_SERVER_NAME+" 352 "+mynick+" #public "+mynick+" "+self._ircHost( user , u )+" "+IRC_SERVER_NAME+" "+self._ircRealName( user , u )+"\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 315 "+ircText( user.nick )+" #public :End of /WHO list.\r\n"
                 
                 # HTLC_HDR_USER_INFO then :)
                 elif self.getString( DATA_NICK ):
@@ -630,13 +809,12 @@ class HLPacket:
                     else:
                         proto = "Hotline"
                     
-                    safe_target = _ircSanitizeLine( user.nick )
-                    acct_name = _ircSanitizeLine( u.account.name ).replace(" ", "_")
-                    data = ":"+IRC_SERVER_NAME+" 311 "+safe_target+" "+mynick+" ~"+mynick+" "+u.ip+" * :"+acct_name+"\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 312 "+safe_target+" "+mynick+" "+IRC_SERVER_NAME+" :http//chatonly.org\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 320 "+safe_target+" "+mynick+" :Using protocol "+proto+"\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 317 "+safe_target+" "+mynick+" "+idle+" 0 :seconds idle, signon time\r\n"
-                    data += ":"+IRC_SERVER_NAME+" 318 "+safe_target+" "+mynick+" :End of /WHOIS list.\r\n"
+                    me = ircText( user.nick )
+                    data = ":"+IRC_SERVER_NAME+" 311 "+me+" "+mynick+" ~"+mynick+" "+self._ircHost( user , u )+" * :"+ircText( u.account.name ).replace(" ", "_")+"\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 312 "+me+" "+mynick+" "+IRC_SERVER_NAME+" :http//chatonly.org\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 320 "+me+" "+mynick+" :Using protocol "+proto+"\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 317 "+me+" "+mynick+" "+ircText( idle )+" 0 :seconds idle, signon time\r\n"
+                    data += ":"+IRC_SERVER_NAME+" 318 "+me+" "+mynick+" :End of /WHOIS list.\r\n"
 
             elif self.type == HTLS_HDR_CHAT_INVITE:
                 chatid = self.getNumber( DATA_CHATID)
@@ -649,7 +827,7 @@ class HLPacket:
                 uid = self.getNumber( DATA_UID )
                 ( c , u ) = self.server.clients[uid]
                 mynick = ircCheckUserNick( u )
-                data = ":"+mynick+"!~"+mynick+"@"+u.ip+" PART #"+str( chatid )+" :Client left channel #"+str( chatid )+"\r\n"
+                data = ":"+mynick+"!~"+mynick+"@"+self._ircHost( user , u )+" PART #"+str( chatid )+" :Client left channel #"+str( chatid )+"\r\n"
 
             elif self.type == HTLS_HDR_CHAT_USER_CHANGE:
                 # Basically this is a JOIN packet for a private chat
@@ -657,10 +835,10 @@ class HLPacket:
                 uid = self.getNumber( DATA_UID )
                 ( c , u ) = self.server.clients[uid]
                 mynick = ircNick( uid , self.getString( DATA_NICK , u.nick ) )
-                data = ":"+mynick+"!~"+mynick+"@"+u.ip+" JOIN :#"+str(chatid)+"\r\n"
+                data = ":"+mynick+"!~"+mynick+"@"+self._ircHost( user , u )+" JOIN :#"+str(chatid)+"\r\n"
 
             elif self.type == HTLS_HDR_BROADCAST:
-                data = "NOTICE * :*** BROADCAST: "+_ircSanitizeLine( self.getString( DATA_STRING , "" ) )+"\r\n"
+                data = "NOTICE * :*** BROADCAST: "+ircText( self.getString( DATA_STRING , "" ) )+"\r\n"
 
             # Twisted's transport.write requires bytes in Python 3.
             return data.encode( 'mac-roman' ) if isinstance( data , str ) else data
@@ -777,6 +955,9 @@ HTLS_HDR_CHAT =			0x0000006A
 # news pane — until they receive this packet, even when the body is
 # empty or the user has PRIV_NO_AGREEMENT set.
 HTLS_HDR_SHOW_AGREEMENT =	0x0000006D
+# Server→client push: where the server's banner is (DATA_BANNER_TYPE,
+# DATA_BANNER_URL), sent after the client agrees.
+HTLS_HDR_BANNER =		0x0000007A
 HTLS_HDR_CHAT_INVITE =		0x00000071
 HTLS_HDR_CHAT_USER_CHANGE =	0x00000075
 HTLS_HDR_CHAT_USER_LEAVE =	0x00000076
@@ -821,6 +1002,14 @@ DATA_VERSION =		0x00A0
 # classic 1.9 client appears to require the field to consider the LOGIN
 # response complete and unblock the agreement-loading task.
 DATA_BANNERID =		0x00A1
+# In HTLS_HDR_SHOW_AGREEMENT, instead of the text: 1 = no agreement to show
+# (the user has PRIV_NO_AGREEMENT). 154 as in the original field list and
+# the mierau/hotline client; 152 (which Mobius uses) is the banner type.
+DATA_NOAGREEMENT =	0x009A
+# The server's banner: its type (1, or 'URL ' in HTLS_HDR_BANNER, for one at a
+# web address) and that address.
+DATA_BANNER_TYPE =	0x0098
+DATA_BANNER_URL =	0x0099
 DATA_SERVERNAME =	0x00A2
 DATA_FILE =		0x00C8
 DATA_FILENAME =		0x00C9

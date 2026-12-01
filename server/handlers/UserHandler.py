@@ -3,9 +3,35 @@ from shared.HLProtocol import *
 from shared.HLUtils import *
 from shared.HLTypes import *
 from config import *
-from hashlib import md5
-import hmac
+from shared.HLPassword import hashPassword , needsUpgrade , verifyPassword
 import time
+
+# Checked against when an account doesn't exist (see handleLogin).
+DUMMY_HASH = hashPassword( "phxd-no-such-account" )
+
+def readAgreement( server ):
+    """ Returns the connection agreement text (str, CR line endings), or ""
+    if there is none.
+
+    The file is read on every login so admins can edit it without
+    restarting the server. It is whatever the editor saved (typically
+    UTF-8 with LF line endings), while Hotline expects CR line endings. If
+    the file is missing or unreadable, the text is empty: clients still get
+    an (empty) agreement, which unblocks them. """
+    try:
+        with open( SERVER_AGREEMENT_PATH , "rb" ) as fp:
+            raw = fp.read()
+    except ( IOError , OSError ) as e:
+        server.log.warning(
+            "agreement file %r unreadable (%s) — pushing empty agreement" ,
+            SERVER_AGREEMENT_PATH , e ,
+        )
+        return ""
+    # Decode as UTF-8 (handles non-ASCII characters like em-dashes); invalid
+    # bytes become replacement characters rather than crashing.
+    text = raw.decode( 'utf-8' , errors = 'replace' )
+    # Hotline / classic Mac line endings are CR, not LF.
+    return text.replace( '\r\n' , '\r' ).replace( '\n' , '\r' ).strip( '\r' )
 
 def installHandler( server ):
     server.registerPacketHandler( UserHandler() )
@@ -91,6 +117,8 @@ class UserHandler( HLPacketHandler ):
 
         if reason != None:
             raise HLException( "You are banned: %s" % reason , True)
+        if ( not server.isShared( user.ip ) ) and not server.allowRate( "login" , user.ip , MAX_LOGINS_PER_MINUTE , 60 ):
+            raise HLException( "Too many logins from your address, please try again in a minute." , True)
 
         user.account = server.database.loadAccount( login )
         if user.account == None and user.isIRC:
@@ -102,25 +130,44 @@ class UserHandler( HLPacketHandler ):
                 login = storedLogin
                 user.account = server.database.loadAccount( login )
         if user.account == None:
-            server.log.info( "Login failed: account %r not found" , login )
-            raise HLException( "Login is incorrect." , True)
+            # Take as long as checking a real password, so response times
+            # don't reveal which accounts exist either.
+            verifyPassword( DUMMY_HASH , password )
+            server.log.info( "Login failed: account %r not found (ip=%s)" , login[:64] , user.ip )
+            server.recordLoginFailure( user.ip )
+            # Same message as a wrong password, so that failed logins
+            # don't reveal which accounts exist.
+            raise HLException( "Login or password is incorrect." , True)
         # ``HLEncode`` always returns ``bytes`` (the on-the-wire form)
         # post-port, so feed those directly to md5.
         password_for_hash = password if isinstance( password , (bytes , bytearray) ) else password.encode( 'mac-roman' )
-        if not hmac.compare_digest( user.account.password , md5( password_for_hash ).hexdigest() ):
+        if not verifyPassword( user.account.password , password_for_hash ):
             # IRC logins carry no nick; keep the one the user already has.
             nick_raw = packet.getString( DATA_NICK , user.nick or "unnamed" )
-            if isinstance( nick_raw , (bytes , bytearray) ):
-                nick_raw = nick_raw.decode( 'mac-roman' )
-            user.nick = nick_raw
+            user.nick = cleanNick( nick_raw )[:MAX_NICK_LEN]
 
             server.logEvent( LOG_TYPE_LOGIN , "Login failure" , user )
-            server.log.info( "Login failed: bad password for %r" , login )
+            server.log.info( "Login failed: bad password for %r (ip=%s)" , login[:64] , user.ip )
+            server.recordLoginFailure( user.ip )
+            # The account was loaded for this attempt only; a failed login
+            # must not leave it (and its privileges) attached to the user.
             user.account = None
-            raise HLException( "Password is incorrect." , True)
+            raise HLException( "Login or password is incorrect." , True)
+        if needsUpgrade( user.account.password ):
+            # Replace the old unsalted MD5 hash now that we know the
+            # password. (Before fileRoot gets its default below, so the
+            # default isn't written into the account.)
+            user.account.password = hashPassword( password_for_hash )
+            try:
+                server.database.saveAccount( user.account )
+            except Exception:
+                server.log.exception( "Could not upgrade the password hash of %r" , login )
         if user.account.fileRoot == "":
             user.account.fileRoot = FILE_ROOT
         
+        # The nickname an IRC client registered with: if it isn't free, the
+        # client is told its new one below.
+        registeredNick = user.nick
         self.handleUserChange( server , user , packet )
         
         # The post-login handshake is three packets, in this order. The
@@ -156,33 +203,23 @@ class UserHandler( HLPacketHandler ):
         access.addInt64( DATA_PRIVS , user.account.privs )
         server.sendPacket( user.uid , access )
 
-        # Read the agreement text fresh on every login so admins can edit
-        # support/agreement.txt without restarting the server. The file
-        # on disk is whatever the editor saved (typically UTF-8 with LF
-        # line endings), but Hotline clients expect mac-roman text with
-        # CR line endings — so we normalise both before pushing. If the
-        # file is missing or unreadable, push an empty body so the
-        # client at least unblocks instead of hanging forever.
-        try:
-            with open( SERVER_AGREEMENT_PATH , "rb" ) as fp:
-                agreement_raw = fp.read()
-            # Decode as UTF-8 first (handles non-ASCII chars like em-dashes
-            # without crashing); fall back to a replacement char for any
-            # bytes that aren't valid UTF-8.
-            agreement_text = agreement_raw.decode( 'utf-8' , errors = 'replace' )
-            # Hotline / classic Mac line endings are CR, not LF.
-            agreement_text = agreement_text.replace( '\r\n' , '\r' ).replace( '\n' , '\r' )
+        # The agreement packet is always sent (clients wait for it), but
+        # users with PRIV_NO_AGREEMENT ("Don't show agreement") get the
+        # "no agreement" field instead of the text; clients then agree on
+        # their own and finish logging in.
+        agreement = HLPacket( HTLS_HDR_SHOW_AGREEMENT )
+        agreement_text = None
+        if user.hasPriv( PRIV_NO_AGREEMENT ):
+            agreement.addInt16( DATA_NOAGREEMENT , 1 )
+        else:
+            agreement_text = readAgreement( server )
             # Mac-roman is the wire encoding; replace anything outside the
             # mac-roman set with '?' rather than crashing.
-            agreement_bytes = agreement_text.encode( 'mac-roman' , errors = 'replace' )
-        except ( IOError , OSError ) as e:
-            server.log.warning(
-                "agreement file %r unreadable (%s) — pushing empty agreement" ,
-                SERVER_AGREEMENT_PATH , e ,
-            )
-            agreement_bytes = b""
-        agreement = HLPacket( HTLS_HDR_SHOW_AGREEMENT )
-        agreement.addBinary( DATA_STRING , agreement_bytes )
+            agreement.addBinary( DATA_STRING , agreement_text.encode( 'mac-roman' , errors = 'replace' ) )
+        if BANNER_URL:
+            # Where the banner is: clients read it from the agreement.
+            agreement.addInt16( DATA_BANNER_TYPE , 1 )
+            agreement.addString( DATA_BANNER_URL , BANNER_URL )
         server.sendPacket( user.uid , agreement )
         server.logEvent( LOG_TYPE_LOGIN , "Login successful" , user )
         server.database.updateAccountStats( login , 0 , 0 , True )
@@ -193,21 +230,32 @@ class UserHandler( HLPacketHandler ):
     
         if user.isIRC:
             ( c , u ) = server.clients[user.uid]
-            user.nick = user.nick.replace( " " , "_" )
+            irc_nick = ircText( user.nick )
+            if user.nick != registeredNick:
+                # Renamed at login (taken, or another account's name).
+                c.ircWrite( ":%s!~%s@localhost NICK :%s\r\n" % ( ircText( registeredNick ) , ircText( registeredNick ) , irc_nick ) )
 
-            c.transport.write(
-                ( ":%s!~%s@localhost JOIN :#public\r\n" % (user.nick, user.nick) ).encode( 'mac-roman' )
-            )
+            c.ircWrite( ":%s!~%s@localhost JOIN :#public\r\n" % ( irc_nick , irc_nick ) )
             userlist = server.getOrderedUserlist()
             nicks = ""
             for myuser in userlist:
                 if myuser.uid != user.uid:
                     nicks += " "+ircCheckUserNick( myuser )
-            data = ":"+IRC_SERVER_NAME+" 353 "+user.nick+" = #public :"+ircCheckUserNick( user )+nicks+"\r\n"
-            data += ":"+IRC_SERVER_NAME+" 366 "+user.nick+" #public :End of /NAMES list.\r\n"
-            data += "%s NOTICE %s :You are now identified for %s.\r\n" % ( NICKSERV_PREFIX , user.nick , login )
+            # The client itself under the nickname it knows (not <uid>_<nick>,
+            # which it would list as someone else, forever).
+            data = ":"+IRC_SERVER_NAME+" 353 "+irc_nick+" = #public :"+irc_nick+nicks+"\r\n"
+            data += ":"+IRC_SERVER_NAME+" 366 "+irc_nick+" #public :End of /NAMES list.\r\n"
+            data += "%s NOTICE %s :You are now identified for %s.\r\n" % ( NICKSERV_PREFIX , irc_nick , ircText( login ) )
             data += "NOTICE * :*** You have been forced to join #public\r\n"
-            c.transport.write( data.encode( 'mac-roman' ) )
+            c.ircWrite( data )
+            if agreement_text:
+                # IRC has no agreement window: show the text as notices.
+                # Those who stay connected have seen it.
+                sender = ":" + IRC_SERVER_NAME
+                c.ircNotice( "*** Server agreement:" , sender )
+                for line in agreement_text.split( "\r" ):
+                    # A notice can't be empty; keep blank lines as spacing.
+                    c.ircNotice( line or " " , sender )
         
         # show welcome msg, needs script support in exec/login !!!
         ret = ""
@@ -217,28 +265,58 @@ class UserHandler( HLPacketHandler ):
             chat.addString( DATA_STRING , ret )
             server.sendPacket( user.uid , chat )
     
-    def handleUserChange( self , server , user , packet ):
+    def handleUserChange( self , server , user , packet , keepNickOnConflict = False ):
+        # Changes a client asks for (nick, icon) are broadcast to everyone:
+        # limit them. Internal ones (idle, away, account updates) carry
+        # neither field and aren't counted.
+        if ( packet.getString( DATA_NICK ) is not None or packet.getNumber( DATA_ICON ) is not None ) \
+                and not server.allowRate( "userchange" , user.uid , 10 , 10 ):
+            return
         oldnick = user.nick
-        user.nick = packet.getString( DATA_NICK , user.nick )
-        user.icon = packet.getNumber( DATA_ICON , user.icon )
-        user.color = packet.getNumber( DATA_COLOR , user.color )
-        
-        # Limit nickname length.
-        user.nick = user.nick[:MAX_NICK_LEN]
+        wanted = cleanNick( packet.getString( DATA_NICK , user.nick ) )[:MAX_NICK_LEN]
+        # Check to see if they can use any name; if not, set their nickname to their account name.
+        # Users that aren't logged in yet (e.g. hit by the idle check) have
+        # no account, so leave their nickname alone.
+        if not user.hasPriv( PRIV_USE_ANY_NAME ) and user.account is not None:
+            wanted = cleanNick( user.account.name )[:MAX_NICK_LEN]
+        if user.account is not None:
+            if not user.isLoggedIn():
+                # Logging in: never refused, but a nickname that is taken or
+                # belongs to another account is replaced by a free one.
+                wanted = server.freeNick( user , wanted )
+            elif wanted != oldnick:
+                problem = server.nickProblem( user , wanted )
+                if problem is not None:
+                    if keepNickOnConflict:
+                        # E.g. HTLC_HDR_AGREED after login already chose a free nick:
+                        # keep the assigned nick without dropping icon/color updates.
+                        wanted = oldnick
+                    elif user.isIRC:
+                        # IRC's "nickname is already in use": the client keeps its nick.
+                        ( c , u ) = server.clients[user.uid]
+                        c.ircWrite( ":%s 433 %s %s :%s\r\n" % ( IRC_SERVER_NAME , ircText( oldnick ) ,
+                                                                ircText( wanted ).replace( " " , "_" ) , problem ) )
+                        return
+                    else:
+                        raise HLException( problem )
+        if user.isIRC:
+            # IRC nicknames have no spaces. Done before anyone is told the
+            # nickname: IRC clients know users by it, and one that changed
+            # after the JOIN would never be matched by the PART.
+            wanted = wanted.replace( " " , "_" )
+        user.nick = wanted
+        user.icon = packet.getNumber( DATA_ICON , user.icon ) & 0xFFFF
+        color = packet.getNumber( DATA_COLOR , user.color )
+        if ( color is not None ) and ( -1 <= color <= 0xFFFFFFFF ):
+            # Sent back to clients as 32 bits: ignore anything larger.
+            user.color = color
         
         # Set their admin status according to their kick priv.
         #if user.hasPriv( PRIV_KICK_USERS ):
         #   user.status |= STATUS_ADMIN
         #else:
         #   user.status &= ~STATUS_ADMIN
-        
-        # Check to see if they can use any name; if not, set their nickname to their account name.
-        # Users that aren't logged in yet (e.g. hit by the idle check) have
-        # no account, so leave their nickname alone.
-        if not user.hasPriv( PRIV_USE_ANY_NAME ) and user.account is not None:
-            user.nick = user.account.name
-        user.nick = ( user.nick or "" ).replace( "\r" , "" ).replace( "\n" , "" ).replace( "\x00" , "" )[:MAX_NICK_LEN]
-        
+
         change = HLPacket( HTLS_HDR_USER_CHANGE )
         change.addNumber( DATA_UID , user.uid )
         change.addString( DATA_NICK , user.nick )
@@ -380,6 +458,12 @@ class UserHandler( HLPacketHandler ):
         """
         # If the AGREED packet carries nick/icon, treat it like a
         # USER_CHANGE so any updates broadcast correctly.
-        if packet.getString( DATA_NICK , None ) is not None:
-            self.handleUserChange( server , user , packet )
+        if ( packet.getString( DATA_NICK , None ) is not None ) or ( packet.getNumber( DATA_ICON , None ) is not None ):
+            self.handleUserChange( server , user , packet , keepNickOnConflict = True )
         server.sendPacket( user.uid , HLPacket( HTLS_HDR_TASK , packet.seq ) )
+        if BANNER_URL and not user.isIRC:
+            # Some clients only look for the banner here, after agreeing.
+            banner = HLPacket( HTLS_HDR_BANNER )
+            banner.addBinary( DATA_BANNER_TYPE , b"URL " )
+            banner.addString( DATA_BANNER_URL , BANNER_URL )
+            server.sendPacket( user.uid , banner )

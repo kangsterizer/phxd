@@ -1,15 +1,30 @@
 # tests
 
-Pytest suite for phxd. Designed to be fast (whole suite under a second
-right now) and to grow into three layers:
+Pytest suite for phxd. Designed to be fast (the whole suite runs in about ten
+seconds).
 
 ```
 tests/
   test_hlprotocol.py    unit — pure binary protocol manipulation
   test_<handler>.py     unit — handlers driven against fake server/user objects
-  integration/          spin up HLServer with a fake transport and exercise flows
-  e2e/                  drive a real Hotline client (rusty-hx) against the server
+  irc_harness.py        a real HLServer with fake transports and a fake clock,
+                        for Hotline and IRC clients (the irc_server fixture)
+  test_irc.py, test_hotline_tls.py, test_tls.py, test_connections.py
+                        flows through that server: IRC, TLS, keepalives
+  test_security.py      security checks (remote code execution, paths,
+                        authorization, DoS)
+  test_hardening.py     the rest of the hardening: scripts, uploads and
+                        transfers, rate and size limits, logs, passwords,
+                        commands, the agreement
+  test_nicknames.py     nicknames can't impersonate (reserved account names,
+                        no duplicates online, lookalikes)
+  test_fuzz.py, test_fuzz_admin.py
+                        short fuzzing runs: random and malformed traffic,
+                        then every handler with full privileges
 ```
+
+Possible later layers: driving a real Hotline client (e.g. rusty-hx) against
+the server, for the canonical happy paths.
 
 ## Running
 
